@@ -32,8 +32,8 @@ readonly KSU_REPO_URL="https://github.com/pershoot/KernelSU-Next.git"
 readonly KSU_DEFAULT_REF="dev-susfs"
 readonly KSU_SETUP_URL="https://raw.githubusercontent.com/pershoot/KernelSU-Next/${KSU_DEFAULT_REF}/kernel/setup.sh"
 
-readonly BOT_NAME="arkael-bot"
-readonly BOT_EMAIL="arkael-bot@users.noreply.github.com"
+readonly BOT_NAME="cressylic-bot"
+readonly BOT_EMAIL="cressylic-bot@users.noreply.github.com"
 
 # ---------------------------------------------------------------------------
 # CLI parsing
@@ -51,7 +51,7 @@ Usage: $0 --target <6.12|cass> [options]
 Options:
   --target <6.12|cass>     Which kernel source branch to build (required)
   --ksu-branch <ref>       pershoot/KernelSU-Next branch/tag/commit (default: ${KSU_DEFAULT_REF})
-  --kernel-name <tag>      Override branding tag (default: Arkael-Project or Arkael-Fork)
+  --kernel-name <tag>      Override branding tag (default: Cressylic-X or Cressylic-Dev)
   --susfs / --no-susfs     Enable or disable the SUSFS kernel patch (default: --susfs)
   -h, --help                Show this help
 EOF
@@ -271,9 +271,9 @@ set_build_timestamp() {
   if [[ -n "$KERNEL_NAME_OVERRIDE" ]]; then
     KERNEL_NAME_TAG=$(echo "$KERNEL_NAME_OVERRIDE" | sed 's/[^A-Za-z0-9._-]/-/g')
   elif [[ "$TARGET" == "6.12" ]]; then
-    KERNEL_NAME_TAG="Arkael-X"
+    KERNEL_NAME_TAG="Cressylic-X"
   else
-    KERNEL_NAME_TAG="Arkael-Dev"
+    KERNEL_NAME_TAG="Cressylic-Dev"
   fi
 
   echo "Kernel branding tag: $KERNEL_NAME_TAG"
@@ -328,13 +328,8 @@ apply_kernel_fixes() {
 # Stage: KernelSU-Next
 # ---------------------------------------------------------------------------
 
-# Resolved ref actually used for KernelSU-Next (flag value or default).
 _ksu_ref() { echo "${KSU_BRANCH:-$KSU_DEFAULT_REF}"; }
 
-# pershoot's setup.sh ends with `git checkout "$1" && ... || echo "Checkout
-# default branch"`, i.e. a bad ref is NOT an error — it silently leaves the
-# clone on the repo's default branch ("dev", which has no SUSFS work). Verify
-# that HEAD really is the requested ref so a typo can't produce a wrong build.
 _ksu_verify_checkout() {
   local ref="$1"
   local ksu_dir="${KERNEL_DIR}/KernelSU-Next"
@@ -362,16 +357,6 @@ _ksu_stamp_version() {
   sed -i "s/^KSU_VERSION_TAG_FALLBACK := v0.0.1$/KSU_VERSION_TAG_FALLBACK := ${KSU_GIT_TAG}/" Kbuild
 }
 
-# Extends KSU_NEXT_MANAGER_LIST in kernel/Kbuild so more manager apps
-# (KSUN, pershoot, KOWSU, MamboSU, RKSU, WildKSU, FinaSU) are accepted.
-# pershoot's dev-susfs only reads that one list (kernel/manager/apk_sign.c),
-# so this single patch is all that is needed.
-#
-# The patch is applied to the KernelSU-Next checkout (KernelSU-Next/kernel/Kbuild);
-# drivers/kernelsu is a symlink to that directory, so it is the file the
-# compiler actually reads. Idempotent: a tree that already carries the extended
-# list is skipped; a genuine mismatch fails loudly instead of building a
-# kernel with the wrong manager list.
 _ksu_apply_manager_patch() {
   local patch_file="${PATCH_DIR}/ksun-add-more-managers-support.patch"
   local ksu_dir="${KERNEL_DIR}/KernelSU-Next"
@@ -398,11 +383,6 @@ _ksu_apply_manager_patch() {
   echo "KSU_NEXT_MANAGER_LIST now has ${count} manager signature(s)"
 }
 
-# dev-susfs enables CONFIG_KSU_SUSFS by default, and with it the KernelSU code
-# #includes <linux/susfs.h> / <linux/susfs_def.h> from the kernel tree. Those
-# only exist if SUSFS has been patched into kernel/common. If they are missing
-# the build would break, so turn the option off (KernelSU then uses its
-# kprobe-based hooks, which gki_defconfig supports).
 _ksu_configure_susfs() {
   local common="${KERNEL_DIR}/common"
 
@@ -414,8 +394,6 @@ _ksu_configure_susfs() {
   fi
 }
 
-# SUSFS kernel-side patch (simonpunk/susfs4ksu gki-android16-6.12 @ 3ff9fd3).
-# KernelSU-side patch is NOT needed: pershoot dev-susfs already integrates it.
 _susfs_apply_kernel_patch() {
   local src="${PATCH_DIR}/susfs-gki-6.12"
   local common="${KERNEL_DIR}/common"
@@ -447,7 +425,6 @@ setup_kernelsu() {
   curl -LSs "$KSU_SETUP_URL" | bash -s "$ksu_ref"
   _ksu_verify_checkout "$ksu_ref"
 
-  # No subshell here: KSU_VERSION / KSU_GIT_TAG are globals reported at the end.
   cd "${KERNEL_DIR}/KernelSU-Next/kernel"
   _ksu_stamp_version
   cd "$KERNEL_DIR"
@@ -602,12 +579,6 @@ setup_ntsync() {
 # ---------------------------------------------------------------------------
 
 _kernel_version_le() {
-  # Returns success if $KERNEL_VERSION <= $1 (per `sort -V`).
-  # NOTE: named _le (less-or-equal), not _at_least — the gki_ptrace patch
-  # and the unicode-fix variant selection both key off "is this kernel
-  # <= 5.16", not ">= 5.16". Getting this backwards means gki_ptrace.patch
-  # (which touches tracehook.h, removed from the kernel well before 6.12)
-  # gets applied to kernels it was never meant for.
   [[ "$(printf '%s\n' "$KERNEL_VERSION" "$1" | sort -V | head -n1)" == "$KERNEL_VERSION" ]]
 }
 
@@ -633,7 +604,6 @@ apply_unicode_fix() {
 
 setup_misc_and_btf() {
   log "Setting up misc kernel configs"
-  # CONFIG_ADIOS=y dihapus karena tidak ada driver/patch di repo upstream
   apply_kconfig "$(cat <<'EOF'
 CONFIG_OVERLAY_FS=y
 CONFIG_TMPFS_XATTR=y
@@ -702,7 +672,7 @@ clean_kernel_flags() {
   cd "${KERNEL_DIR}/common"
   git add -A
   git -c user.name="$BOT_NAME" -c user.email="$BOT_EMAIL" \
-    commit -m "arkael: clean dirty flag" --quiet || true
+    commit -m "cressylic: clean dirty flag" --quiet || true
 }
 
 # ---------------------------------------------------------------------------
@@ -719,8 +689,6 @@ _apply_bypass_patch() {
 _disable_defconfig_check() {
   [[ -f "./common/build.config.gki" ]] && sed -i 's/check_defconfig//' ./common/build.config.gki
 
-  # Nonaktifkan check_defconfig Bazel secara permanen agar tidak fail saat
-  # ada config tambahan.
   if grep -q 'name = "kernel_aarch64"' common/BUILD.bazel; then
     sed -i '/check_defconfig =/d' common/BUILD.bazel
     sed -i '/name = "kernel_aarch64",/a\    check_defconfig = "disabled",' common/BUILD.bazel
@@ -786,6 +754,7 @@ build_variant() {
     cp "$image_out" "${AK3_DIR}/Bypass-Image"
     cp "${PATCH_DIR}/anykernel3-bypass.patch" "${AK3_DIR}/bypass.patch"
     (cd "$AK3_DIR" && patch -p1 < bypass.patch)
+    rm -f "${AK3_DIR}/bypass.patch"
   else
     cp "$image_out" "${AK3_DIR}/Image"
   fi
@@ -843,7 +812,7 @@ main() {
   resolve_custom_branch
 
   echo "============================================================"
-  echo " arkael Kernel build — target: ${TARGET} (${VERSION}, branch ${CUSTOM_BRANCH})"
+  echo " cressylic Kernel build — target: ${TARGET} (${VERSION}, branch ${CUSTOM_BRANCH})"
   echo "============================================================"
 
   setup_build_environment
