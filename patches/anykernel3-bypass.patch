@@ -1,15 +1,79 @@
-diff --git a/kernel/Kbuild b/kernel/Kbuild
-index abd1380..6274d22 100644
---- a/kernel/Kbuild
-+++ b/kernel/Kbuild
-@@ -73,8 +73,8 @@ ccflags-y += -DKSU_VERSION_TAG=\"$(KSU_VERSION_TAG_FALLBACK)\"
- endif
+diff --git a/anykernel.sh b/anykernel.sh
+index 6a97197..c01bdde 100755
+--- a/anykernel.sh
++++ b/anykernel.sh
+@@ -19,7 +19,7 @@ device.name5=
+ supported.versions=
+ supported.patchlevels=
+ supported.vendorpatchlevels=
+-keycheck.timeout=10
++keycheck.timeout=20
+ '; } # end properties
  
- ifndef KSU_NEXT_MANAGER_LIST
--# KSUN, pershoot
--KSU_NEXT_MANAGER_LIST := 0x3e6:79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7,0x338:f26471a28031130362bce7eebffb9a0b8afc3095f163ce0c75a309f03b644a1f
-+# KSUN, pershoot, KOWSU, MamboSU, RKSU, WildKSU, FinaSU
-+KSU_NEXT_MANAGER_LIST := 0x3e6:79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7,0x338:f26471a28031130362bce7eebffb9a0b8afc3095f163ce0c75a309f03b644a1f,0x375:484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588,0x384:a9462b8b98ea1ca7901b0cbdcebfaa35f0aa95e51b01d66e6b6d2c81b97746d8,0x396:f415f4ed9435427e1fdf7f1fccd4dbc07b3d6b8751e4dbcec6f19671f427870b,0x381:52d52d8c8bfbe53dc2b6ff1c613184e2c03013e090fe8905d8e3d5dc2658c2e4,0x377:d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64,0x35c:947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef,0x385:2b8a1087ec94d19ed3c0aa468fb6dcc3e0af5ea0d683bd64da20051847184e8e,0x2cc:2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458
- endif
  
- ifdef KSU_MANAGER_PACKAGE
+diff --git a/tools/ak3-core.sh b/tools/ak3-core.sh
+index 9ba26e9..12165c5 100755
+--- a/tools/ak3-core.sh
++++ b/tools/ak3-core.sh
+@@ -1141,3 +1141,60 @@ handle_input() {
+ setup_ak;
+ 
+ do_check_boot_version;
++
++# Kernel image selection prompt
++
++show_kernel_menu() {
++    ui_print " "
++    ui_print "================================"
++    ui_print "       Kernel Image Mode"
++    ui_print "================================"
++    ui_print " "
++    ui_print "Most users should use Normal Mode."
++    ui_print " "
++    ui_print "Bypass Mode is only for devices"
++    ui_print "that fail to boot due to kernel"
++    ui_print "module compatibility issues."
++    ui_print " "
++    ui_print "IMPORTANT:"
++    ui_print "Bypass Mode does NOT hide root."
++    ui_print "It does NOT bypass detection."
++    ui_print " "
++    ui_print "--------------------------------"
++    ui_print "VOL- : Normal Mode (Recommended)"
++    ui_print "VOL+ : Bypass Mode (Advanced)"
++    ui_print "--------------------------------"
++    ui_print " "
++    ui_print "================================"
++
++    handle_input
++
++    KEY_RESULT=$(cat /tmp/ak3_key_result 2>/dev/null)
++
++    case "$KEY_RESULT" in
++        KEY_VOLUMEUP)
++            ui_print " "
++            ui_print "Selected: Bypass Mode"
++            ui_print "Using Bypass-Image"
++            ui_print " "
++            mv $AKHOME/Bypass-Image $AKHOME/Image
++            ;;
++
++        KEY_VOLUMEDOWN)
++            ui_print " "
++            ui_print "Selected: Normal Mode"
++            ui_print "Using standard Image"
++            ui_print " "
++            ;;
++
++        TIMEOUT)
++            ui_print " "
++            ui_print "Timeout reached."
++            ui_print "Exiting."
++            ui_print " "
++            abort
++            ;;
++    esac
++}
++
++show_kernel_menu
+\ No newline at end of file
