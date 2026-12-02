@@ -19,22 +19,22 @@ on:
         description: "Branch"
         type: choice
         options:
-          - "Both (6.12 + cass)"
+          - "Both (6.12 + 6.12-susfs)"
           - "6.12"
-          - "cass"
-        default: "Both (6.12 + cass)"
-      susfs:
-        description: "SUSFS"
-        type: choice
-        options:
-          - "susfs"
-          - "no-susfs"
-        default: "susfs"
+          - "6.12-susfs"
+        default: "Both (6.12 + 6.12-susfs)"
       ksu_branch:
-        description: "pershoot/KernelSU-Next branch, tag or commit (empty = dev-susfs)"
+        description: "KernelSU-Next branch or commit (empty = latest next tip)"
         type: string
         required: false
         default: ""
+      susfs:
+        description: "SuSFS"
+        type: choice
+        options:
+          - susfs
+          - no-susfs
+        default: susfs
       kernel_name:
         description: "Kernel name"
         type: string
@@ -50,10 +50,10 @@ jobs:
     steps:
       - id: set
         run: |
-          case "${{ inputs.targets || 'Both (6.12 + cass)' }}" in
+          case "${{ inputs.targets || 'Both (6.12 + 6.12-susfs)' }}" in
             "6.12") echo 'targets=["6.12"]' >> "$GITHUB_OUTPUT" ;;
-            "cass") echo 'targets=["cass"]' >> "$GITHUB_OUTPUT" ;;
-            *) echo 'targets=["6.12","cass"]' >> "$GITHUB_OUTPUT" ;;
+            "6.12-susfs") echo 'targets=["6.12-susfs"]' >> "$GITHUB_OUTPUT" ;;
+            *) echo 'targets=["6.12","6.12-susfs"]' >> "$GITHUB_OUTPUT" ;;
           esac
 
   build:
@@ -101,7 +101,7 @@ jobs:
           ARGS=(--target "${{ matrix.target }}")
           [[ -n "${{ inputs.ksu_branch }}" ]] && ARGS+=(--ksu-branch "${{ inputs.ksu_branch }}")
           [[ -n "${{ inputs.kernel_name }}" ]] && ARGS+=(--kernel-name "${{ inputs.kernel_name }}")
-          [[ "${{ inputs.susfs || 'susfs' }}" == "no-susfs" ]] && ARGS+=(--no-susfs) || ARGS+=(--susfs)
+          [[ "${{ inputs.susfs }}" == "susfs" ]] && ARGS+=(--susfs)
 
           ./build.sh "${ARGS[@]}"
 
@@ -160,9 +160,8 @@ jobs:
           tag_name: ${{ steps.tag.outputs.new_tag }}
           name: "Cressylic Kernel ${{ steps.tag.outputs.new_tag }}"
           body: |
-            - KernelSU-Next (pershoot): `${{ inputs.ksu_branch || 'dev-susfs' }}`
-            - Targets built: ${{ inputs.targets || 'Both (6.12 + cass)' }}
-            - SUSFS: ${{ inputs.susfs || 'susfs' }}
+            - KernelSU-Next: `${{ inputs.ksu_branch || 'next (official tip)' }}`
+            - Targets built: ${{ inputs.targets || 'Both (6.12 + 6.12-susfs)' }}
           draft: false
           prerelease: ${{ inputs.release_type == 'Pre-Release' }}
           files: release-assets/*.zip
