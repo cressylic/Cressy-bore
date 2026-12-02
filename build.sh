@@ -288,15 +288,40 @@ for path in files:
         print(f"Replaced clang rev -> {rev_num} in {os.path.relpath(path, kdir)}")
 PY
 
-  if [[ ! -f "${clang_dest}/BUILD.bazel" ]]; then
-    local template_build
-    template_build="$(find "$clang_parent" -maxdepth 2 -mindepth 2 -name 'BUILD.bazel' ! -path "${clang_dest}/*" | head -n1 || true)"
-    if [[ -n "$template_build" ]]; then
-      cp "$template_build" "${clang_dest}/BUILD.bazel"
-      sed -i -E "s/clang-r[0-9]{5,}/${CLANG_REV}/g" "${clang_dest}/BUILD.bazel"
-      sed -i -E "s/r[0-9]{5,}/${rev_num}/g" "${clang_dest}/BUILD.bazel"
+  local res_ver
+  res_ver="$(basename "$(find "${clang_dest}/lib/clang" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n1)" 2>/dev/null || true)"
+  echo "Detected ${CLANG_REV} resource dir version: ${res_ver:-unknown}"
+
+  local template_build
+  template_build="$(find "$clang_parent" -maxdepth 2 -mindepth 2 -name 'BUILD.bazel' ! -path "${clang_dest}/*" | head -n1 || true)"
+  if [[ -n "$template_build" ]]; then
+    cp "$template_build" "${clang_dest}/BUILD.bazel"
+    sed -i -E "s/clang-r[0-9]{5,}/${CLANG_REV}/g" "${clang_dest}/BUILD.bazel"
+    sed -i -E "s/r[0-9]{5,}/${rev_num}/g" "${clang_dest}/BUILD.bazel"
+    if [[ -n "$res_ver" ]]; then
+      sed -i -E "s|(lib/clang/)[0-9]+(\\.[0-9]+)*|\\1${res_ver}|g" "${clang_dest}/BUILD.bazel"
     fi
   fi
+
+  python3 - "$clang_parent" "$CLANG_REV" "$res_ver" <<'PY'
+import glob, os, re, sys
+
+clang_parent, clang_rev, res_ver = sys.argv[1:4]
+for bzl in [os.path.join(clang_parent, "BUILD.bazel"), os.path.join(clang_parent, clang_rev, "BUILD.bazel")] + glob.glob(os.path.join(clang_parent, "*.bzl")):
+    if not os.path.isfile(bzl):
+        continue
+    with open(bzl, "r", encoding="utf-8") as f:
+        orig = f.read()
+    t = orig
+    if res_ver:
+        t = re.sub(r'(lib/clang/)[0-9]+(?:\.[0-9]+)*', rf'\g<1>{res_ver}', t)
+    if 'include/c++/v1' not in t and 'include/**' not in t and 'glob([' in t:
+        t = t.replace('glob([', 'glob(["include/**", ', 1)
+    if t != orig:
+        with open(bzl, "w", encoding="utf-8") as f:
+            f.write(t)
+        print(f"Patched include paths in {bzl}")
+PY
 
   echo "=== Verifikasi versi Clang di Kleaf ==="
   grep -rnE "CLANG_VERSION|r614150|r536225" \
@@ -907,14 +932,29 @@ _run_legacy_build() {
 }
 
 _run_bazel_build() {
+  local cxx_inc="prebuilts/clang/host/linux-x86/${CLANG_REV}/include/c++/v1"
+  local arch_inc="prebuilts/clang/host/linux-x86/${CLANG_REV}/include/x86_64-unknown-linux-gnu/c++/v1"
+  local extra_cxx_flags=(
+    "--host_cxxopt=-isystem" "--host_cxxopt=${cxx_inc}"
+    "--cxxopt=-isystem" "--cxxopt=${cxx_inc}"
+  )
+  if [[ -d "${KERNEL_DIR}/${arch_inc}" ]]; then
+    extra_cxx_flags+=(
+      "--host_cxxopt=-isystem" "--host_cxxopt=${arch_inc}"
+      "--cxxopt=-isystem" "--cxxopt=${arch_inc}"
+    )
+  fi
+
   tools/bazel build \
     --config=fast \
     --config=stamp \
+    "${extra_cxx_flags[@]}" \
     --disk_cache="${HOME}/.cache/bazel" \
     //common:kernel_aarch64/Image \
   || tools/bazel build \
     --config=fast \
     --config=stamp \
+    "${extra_cxx_flags[@]}" \
     --disk_cache="${HOME}/.cache/bazel" \
     //common:kernel_aarch64/Image
 }
