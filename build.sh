@@ -335,27 +335,24 @@ _ksu_stamp_version() {
   sed -i "s/^KSU_VERSION_TAG_FALLBACK := v0.0.1$/KSU_VERSION_TAG_FALLBACK := ${KSU_GIT_TAG}/" Kbuild
 }
 
-# Fixes the linkage mismatch in selinux_hide.c: forward declarations are
-# non-static (extern) while the actual definitions further down the file
-# are static, which GCC/Clang rejects ("static declaration follows
-# non-static declaration"). Applied via a patch file (not sed) so that if
-# upstream KernelSU-Next reformats the file, this fails loudly instead of
-# silently no-op'ing.
-#
-# IMPORTANT: KernelSU-Next's setup.sh places (copies, or in some versions
-# symlinks) the driver source under kernel/common/drivers/kernelsu/feature/
-# — that is the file the compiler actually reads. The raw checkout at
-# KernelSU-Next/kernel/feature/ may be a separate copy setup.sh no longer
-# touches once it's been placed into common/. Patch the compiled location
-# first; fall back to the raw checkout only if that path doesn't exist.
-#
-# IDEMPOTENCY: upstream KernelSU-Next has, at times, shipped this fix
-# itself. A plain `patch` against an already-fixed file prompts
-# "Reversed (or previously applied) patch detected! Assume -R? [n]" — with
-# no interactive stdin (CI) that defaults to "no" and patch exits non-zero,
-# killing the build over a fix that's already present. We dry-run first to
-# tell "already applied" (skip, not an error) apart from a genuine mismatch
-# (fail loud, as intended).
+_ksu_apply_more_managers() {
+  local mgr_patch="${PATCH_DIR}/ksun-add-more-managers-support.patch"
+  [[ -f "$mgr_patch" ]] || return 0
+
+  log "Applying more managers support patch to KernelSU-Next"
+  if [[ -d "${KERNEL_DIR}/KernelSU-Next" ]] && git -C "${KERNEL_DIR}/KernelSU-Next" apply --check "$mgr_patch" 2>/dev/null; then
+    git -C "${KERNEL_DIR}/KernelSU-Next" apply --forward "$mgr_patch"
+  elif [[ -d "${KERNEL_DIR}/KernelSU-Next" ]] && patch -d "${KERNEL_DIR}/KernelSU-Next" -p1 --forward --dry-run < "$mgr_patch" >/dev/null 2>&1; then
+    patch -d "${KERNEL_DIR}/KernelSU-Next" -p1 --forward < "$mgr_patch"
+  elif git -C "${KERNEL_DIR}/common" apply --check "$mgr_patch" 2>/dev/null; then
+    git -C "${KERNEL_DIR}/common" apply --forward "$mgr_patch"
+  elif patch -d "${KERNEL_DIR}/common" -p1 --forward --dry-run < "$mgr_patch" >/dev/null 2>&1; then
+    patch -d "${KERNEL_DIR}/common" -p1 --forward < "$mgr_patch"
+  else
+    die "failed to apply ${mgr_patch}"
+  fi
+}
+
 _ksu_fix_selinux_hide_linkage() {
   local patch_file="${PATCH_DIR}/kernelsu-static.patch"
   [[ -f "$patch_file" ]] || die "${patch_file} not found"
@@ -386,9 +383,6 @@ _ksu_fix_selinux_hide_linkage() {
   fi
 }
 
-# pershoot dev-susfs may call SUSFS functions that the SUSFS built into
-# kernel/common does not provide yet (sus_path_uid_filter). Drop those calls so
-# the build links; becomes a no-op once kernel/common has the feature.
 _ksu_fix_sus_path_uid_filter() {
   local hdr="common/include/linux/susfs.h"
   local tracker="KernelSU-Next/kernel/manager/throne_tracker.h"
@@ -412,7 +406,6 @@ setup_kernelsu() {
   cd "$KERNEL_DIR"
 
   if (( SUSFS )); then
-    # Fork dengan SUSFS bawaan (menggantikan patch KernelSU dari simonpunk)
     local ksu_fork="https://github.com/pershoot/KernelSU-Next.git"
     local ksu_fork_ref="${KSU_BRANCH:-dev-susfs}"
     log "Setting up KernelSU-Next (pershoot fork @ ${ksu_fork_ref}, SUSFS)"
@@ -427,16 +420,15 @@ setup_kernelsu() {
   fi
 
   (cd KernelSU-Next/kernel && _ksu_stamp_version)
+  _ksu_apply_more_managers
 
   if (( SUSFS )); then
     _ksu_fix_sus_path_uid_filter
   fi
 
-  # fix task_pid_nr undeclared (samsung_kdp.c), harus sebelum bazel build
   bash "${GITHUB_WORKSPACE:-$PWD}/patches/ksu-fix-sched.sh" "${KERNEL_DIR}"
 
   if (( SUSFS )); then
-    # Fork bisa punya selinux_hide.c yang berbeda; jangan matikan build karenanya
     ( _ksu_fix_selinux_hide_linkage ) || warn "kernelsu-static.patch dilewati untuk fork SUSFS"
   else
     _ksu_fix_selinux_hide_linkage
@@ -582,7 +574,6 @@ setup_ntsync() {
   apply_kconfig "CONFIG_NTSYNC=y"
 }
 
-
 # ---------------------------------------------------------------------------
 # Stage: SUSFS (opsional, --susfs, hanya target 6.12)
 # ---------------------------------------------------------------------------
@@ -613,17 +604,12 @@ setup_susfs() {
     warn "Tidak ada symbol KSU_SUSFS* di Kconfig; SUSFS terpasang tanpa config tambahan"
   fi
 }
+
 # ---------------------------------------------------------------------------
 # Stage: misc patches (ptrace, unicode, extra kconfig)
 # ---------------------------------------------------------------------------
 
 _kernel_version_le() {
-  # Returns success if $KERNEL_VERSION <= $1 (per `sort -V`).
-  # NOTE: named _le (less-or-equal), not _at_least — the gki_ptrace patch
-  # and the unicode-fix variant selection both key off "is this kernel
-  # <= 5.16", not ">= 5.16". Getting this backwards means gki_ptrace.patch
-  # (which touches tracehook.h, removed from the kernel well before 6.12)
-  # gets applied to kernels it was never meant for.
   [[ "$(printf '%s\n' "$KERNEL_VERSION" "$1" | sort -V | head -n1)" == "$KERNEL_VERSION" ]]
 }
 
@@ -649,7 +635,6 @@ apply_unicode_fix() {
 
 setup_misc_and_btf() {
   log "Setting up misc kernel configs"
-  # CONFIG_ADIOS=y dihapus karena tidak ada driver/patch di repo upstream
   apply_kconfig "$(cat <<'EOF'
 CONFIG_OVERLAY_FS=y
 CONFIG_TMPFS_XATTR=y
@@ -664,6 +649,14 @@ CONFIG_FUSE_BPF=y
 CONFIG_DEBUG_INFO_BTF=y
 EOF
 )"
+}
+
+setup_performance() {
+  local perf_script="${PATCH_DIR}/perf_compat.py"
+  [[ -f "$perf_script" ]] || return 0
+
+  log "Applying performance compatibility patches"
+  python3 "$perf_script" "${KERNEL_DIR}/common"
 }
 
 # ---------------------------------------------------------------------------
@@ -735,8 +728,6 @@ _apply_bypass_patch() {
 _disable_defconfig_check() {
   [[ -f "./common/build.config.gki" ]] && sed -i 's/check_defconfig//' ./common/build.config.gki
 
-  # Nonaktifkan check_defconfig Bazel secara permanen agar tidak fail saat
-  # ada config tambahan.
   if grep -q 'name = "kernel_aarch64"' common/BUILD.bazel; then
     sed -i '/check_defconfig =/d' common/BUILD.bazel
     sed -i '/name = "kernel_aarch64",/a\    check_defconfig = "disabled",' common/BUILD.bazel
@@ -875,6 +866,7 @@ main() {
   apply_ptrace_patch
   apply_unicode_fix
   setup_misc_and_btf
+  setup_performance
   apply_kernel_branding
   remove_protected_exports
   clean_kernel_flags
