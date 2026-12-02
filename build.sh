@@ -273,42 +273,84 @@ upstream_kernel_sublevel() {
 from pathlib import Path
 import re
 
-bpf_h = Path("include/linux/bpf.h")
-text = bpf_h.read_text(encoding="utf-8")
+# 1. include/linux/bpf.h
+bpf_p = Path("include/linux/bpf.h")
+bpf_rej = Path("include/linux/bpf.h.rej")
+if bpf_p.exists():
+    txt = bpf_p.read_text(encoding="utf-8")
+    m = re.search(r"(struct\s+bpf_prog_aux\s*\{)(.*?)(\n\};)", txt, flags=re.S)
+    if m:
+        head, body, tail = m.group(1), m.group(2), m.group(3)
+        if "sleepable_async_cb" not in body:
+            if re.search(r"^\tbool\s+attach_tracing_prog;[^\n]*$", body, flags=re.M):
+                body = re.sub(
+                    r"^(\tbool\s+attach_tracing_prog;[^\n]*)$",
+                    r"\1\n\tbool\t\t\tsleepable_async_cb; /* has a bpf_wq or bpf_task_work callback */",
+                    body,
+                    count=1,
+                    flags=re.M,
+                )
+            else:
+                body = body + "\n\tbool\t\t\tsleepable_async_cb; /* has a bpf_wq or bpf_task_work callback */"
+        body = re.sub(r"^\tbool\s+is_extended;[^\n]*\n", "", body, flags=re.M)
+        body = re.sub(
+            r"^(\tstruct mutex ext_mutex;)\s*/\*.*?\*/",
+            r"\1 /* mutex for freplace_link_cnt and prog_array_member_cnt */",
+            body,
+            count=1,
+            flags=re.M,
+        )
+        bpf_p.write_text(txt[: m.start()] + head + body + tail + txt[m.end() :], encoding="utf-8")
+if bpf_rej.exists():
+    bpf_rej.unlink()
 
-if "sleepable_async_cb" not in text:
-    bpf_h.write_text(
-        re.sub(
-            r"(return\s+prog->sleepable\s*\|\|\s*)prog->aux->sleepable_async_cb(\s*;)",
-            r"\1false\2",
-            text,
+# 2. include/linux/sched.h
+sched_p = Path("include/linux/sched.h")
+sched_rej = Path("include/linux/sched.h.rej")
+if sched_p.exists():
+    txt = sched_p.read_text(encoding="utf-8")
+    if "dl_defer_idle" not in txt:
+        txt = re.sub(
+            r"^(\tunsigned int\s+dl_defer_running\s*:\s*1;[^\n]*)$",
+            r"\1\n\tunsigned int\t\t\tdl_defer_idle     : 1;",
+            txt,
             count=1,
-        ),
-        encoding="utf-8",
-    )
-elif re.search(r"prog->aux->sleepable_async_cb", text):
-    struct_match = re.search(r"struct\s+bpf_prog_aux\s*\{.*?\n\};", text, flags=re.S)
-    if struct_match and "sleepable_async_cb" not in struct_match.group(0):
-        patched_struct = re.sub(
-            r"(\n\s*bool\s+sleepable\s*;)",
-            r"\1\n\tbool\t\t\tsleepable_async_cb;",
-            struct_match.group(0),
+            flags=re.M,
+        )
+        sched_p.write_text(txt, encoding="utf-8")
+if sched_rej.exists():
+    sched_rej.unlink()
+
+# 3. include/linux/ppp_channel.h
+ppp_p = Path("include/linux/ppp_channel.h")
+ppp_rej = Path("include/linux/ppp_channel.h.rej")
+if ppp_p.exists():
+    txt = ppp_p.read_text(encoding="utf-8")
+    if "xmit_offload" not in txt:
+        txt = re.sub(
+            r"^(\tbool\s+direct_xmit;[^\n]*)$",
+            r"\1\n\tbool\t\txmit_offload;\t/* accepts GSO and CHECKSUM_PARTIAL skbs */",
+            txt,
             count=1,
+            flags=re.M,
         )
-        if patched_struct == struct_match.group(0):
-            patched_struct = re.sub(
-                r"(\n\};)$",
-                r"\n\tbool\t\t\tsleepable_async_cb;\1",
-                struct_match.group(0),
-                count=1,
-            )
-        bpf_h.write_text(
-            text[: struct_match.start()] + patched_struct + text[struct_match.end() :],
-            encoding="utf-8",
-        )
+        ppp_p.write_text(txt, encoding="utf-8")
+if ppp_rej.exists():
+    ppp_rej.unlink()
+
+# 4. include/linux/blk-mq.h
+blkmq_p = Path("include/linux/blk-mq.h")
+blkmq_rej = Path("include/linux/blk-mq.h.rej")
+if blkmq_p.exists():
+    txt = blkmq_p.read_text(encoding="utf-8")
+    old = " *\t\t   and against a request queue being added to @tag_list.\n"
+    new = " *\t\t   and against a request queue being added to or removed from\n *\t\t   @tag_list.\n"
+    if old in txt:
+        blkmq_p.write_text(txt.replace(old, new, 1), encoding="utf-8")
+if blkmq_rej.exists():
+    blkmq_rej.unlink()
 PY
 
-  grep -n "sleepable_async_cb" include/linux/bpf.h || true
   rm -f "$patch_xz"
   echo "SUBLEVEL di Makefile sekarang: $(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')"
 }
