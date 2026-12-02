@@ -349,6 +349,54 @@ if blkmq_p.exists():
         blkmq_p.write_text(txt.replace(old, new, 1), encoding="utf-8")
 if blkmq_rej.exists():
     blkmq_rej.unlink()
+
+# 5. arch/arm64/kernel/cpu_errata.c — ARM64_WORKAROUND_BROKEN_AMU_CORECNT
+errata = Path("arch/arm64/kernel/cpu_errata.c")
+if errata.exists():
+    txt = errata.read_text(encoding="utf-8")
+    if "ARM64_WORKAROUND_BROKEN_AMU_CORECNT" in txt and not re.search(
+        r"#\s*ifndef\s+ARM64_WORKAROUND_BROKEN_AMU_CORECNT", txt
+    ):
+        guard = (
+            "#ifndef ARM64_WORKAROUND_BROKEN_AMU_CORECNT\n"
+            "#define ARM64_WORKAROUND_BROKEN_AMU_CORECNT (ARM64_WORKAROUND_FEATURE_BIT + 0x100)\n"
+            "#endif\n"
+        )
+        m = re.search(r"(\n\s*\.capability\s*=\s*ARM64_WORKAROUND_BROKEN_AMU_CORECNT\b)", txt)
+        if m:
+            before = txt[: m.start()]
+            blk_start = before.rfind("\n{")
+            if blk_start != -1:
+                arr_start = before.rfind("\nstatic ", 0, blk_start)
+                ins = arr_start if arr_start != -1 else blk_start
+                txt = txt[:ins] + "\n" + guard + txt[ins:]
+                errata.write_text(txt, encoding="utf-8")
+
+# 6. kernel/sched/deadline.c — dl_defer_idle -> dl_server_idle bila belum ada di sched_dl_entity
+deadline_c = Path("kernel/sched/deadline.c")
+if sched_p.exists() and deadline_c.exists():
+    sh_txt = sched_p.read_text(encoding="utf-8")
+    dl_txt = deadline_c.read_text(encoding="utf-8")
+    if "dl_defer_idle" not in sh_txt and "dl_defer_idle" in dl_txt:
+        dl_txt = re.sub(r"\bdl_defer_idle\b", "dl_server_idle", dl_txt)
+        deadline_c.write_text(dl_txt, encoding="utf-8")
+
+# 7. kernel/sched/idle.c — stub dl_server_update_idle jika belum dideklarasikan
+idle_c = Path("kernel/sched/idle.c")
+if idle_c.exists():
+    ic_txt = idle_c.read_text(encoding="utf-8")
+    if "dl_server_update_idle" in ic_txt and "void dl_server_update_idle(" not in ic_txt:
+        stub = "static inline void dl_server_update_idle(void *dl_se, u64 delta_exec) {}\n"
+        m_fn = re.search(
+            r"^static\s+void\s+nohz_idle_balance\b|^void\s+sched_idle_set_state\b",
+            ic_txt,
+            flags=re.M,
+        )
+        if m_fn:
+            ic_txt = ic_txt[: m_fn.start()] + stub + "\n" + ic_txt[m_fn.start() :]
+        else:
+            ic_txt = stub + "\n" + ic_txt
+        idle_c.write_text(ic_txt, encoding="utf-8")
 PY
 
   rm -f "$patch_xz"
