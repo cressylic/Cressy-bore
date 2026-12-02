@@ -247,7 +247,7 @@ setup_aosp_clang20() {
   log "Setting up Clang 20 only (clang-r547379)"
 
   local clang_parent="${KERNEL_DIR}/prebuilts/clang/host/linux-x86"
-  [[ -d "$clang_parent" ]] || die "direktori ${clang_parent} tidak ditemukan"
+  mkdir -p "$clang_parent"
 
   local aosp_clang_dir="${WORKSPACE}/aosp-clang20"
   rm -rf "$aosp_clang_dir"
@@ -262,34 +262,33 @@ setup_aosp_clang20() {
 
   local clang20_src="${aosp_clang_dir}/clang-r547379"
   [[ -x "${clang20_src}/bin/clang" ]] || die "binary clang-r547379 tidak ditemukan"
+  [[ -e "${clang20_src}/include/c++/v1/filesystem" ]] || die "header c++ <filesystem> tidak ditemukan di clang-r547379"
 
-  local clang_dirs=()
-  while IFS= read -r d; do
-    [[ -n "$d" ]] && clang_dirs+=("$d")
-  done < <(find "$clang_parent" -maxdepth 1 -mindepth 1 -type d -name 'clang-*' | sort -V || true)
+  local clang20_dest="${clang_parent}/clang-r547379"
+  rm -rf "$clang20_dest"
+  cp -a "$clang20_src" "$clang20_dest"
 
-  if (( ${#clang_dirs[@]} == 0 )); then
-    clang_dirs=("${clang_parent}/clang-r547379")
-  fi
-
-  local primary_clang="${clang_dirs[-1]}"
   local d
-  for d in "${clang_dirs[@]}"; do
-    echo "Replacing ${d} with Clang 20 (clang-r547379)"
-    rm -rf "${d:?}"/*
-    cp -a "${clang20_src}/." "$d/"
-  done
+  while IFS= read -r d; do
+    [[ -n "$d" && "$d" != "$clang20_dest" ]] || continue
+    echo "Redirecting ${d} -> clang-r547379 (Clang 20)"
+    rm -rf "$d"
+    ln -sfn "clang-r547379" "$d"
+  done < <(find "$clang_parent" -maxdepth 1 -mindepth 1 -name 'clang-*' | sort -V || true)
 
+  if [[ ! -e "${clang_parent}/clang-r536225" ]]; then
+    ln -sfn "clang-r547379" "${clang_parent}/clang-r536225"
+  fi
   if [[ ! -e "${clang_parent}/clang-20" ]]; then
-    ln -sfn "$(basename "$primary_clang")" "${clang_parent}/clang-20"
+    ln -sfn "clang-r547379" "${clang_parent}/clang-20"
   fi
 
   rm -rf "$aosp_clang_dir"
 
-  export PATH="${primary_clang}/bin:${PATH}"
+  export PATH="${clang20_dest}/bin:${PATH}"
   export LLVM=1 CC="clang" HOSTCC="clang"
 
-  "${primary_clang}/bin/clang" --version | head -n2
+  "${clang20_dest}/bin/clang" --version | head -n2
 }
 
 # ---------------------------------------------------------------------------
@@ -974,6 +973,7 @@ main() {
   remove_protected_exports
   clean_kernel_flags
   scan_patch_rejects
+  setup_aosp_clang20
   build_kernel
   package_output
 
