@@ -15,6 +15,7 @@ set -euo pipefail
 readonly CUSTOM_REPO="https://github.com/Arkael-Dev/arkael-kernel-a12-5.10"
 readonly ANDROID_VERSION="android16"
 readonly KERNEL_VERSION="6.12"
+readonly TARGET_SUBLEVEL="120"
 readonly MANIFEST_SUBLEVEL="38"
 readonly OS_PATCH_LEVEL="2025-09"
 readonly VERSION="${ANDROID_VERSION}-${KERNEL_VERSION}"
@@ -165,7 +166,7 @@ setup_build_environment() {
   git clone --depth=1 https://github.com/Arkael-Dev/AnyKernel.git -b gki-2.0 "$AK3_DIR"
 
   sudo apt-get update -qq
-  sudo apt-get install -y -qq dwarves libelf-dev
+  sudo apt-get install -y -qq dwarves libelf-dev xz-utils
 }
 
 # ---------------------------------------------------------------------------
@@ -240,42 +241,67 @@ download_kernel() {
 }
 
 # ---------------------------------------------------------------------------
-# Stage: ZyC Clang prebuilt override
+# Stage: upstream kernel source to TARGET_SUBLEVEL (6.12.120)
 # ---------------------------------------------------------------------------
 
-setup_zyc_clang() {
-  log "Setting up ZyC Clang prebuilt override"
+upstream_kernel_sublevel() {
+  local common_dir="${KERNEL_DIR}/common"
+  cd "$common_dir"
 
-  local zyc_url
-  zyc_url="$(curl -LSs --retry 3 --retry-delay 3 https://api.github.com/repos/ZyCromerZ/Clang/releases/latest \
-    | python3 -c 'import sys, json; assets = json.load(sys.stdin).get("assets", []); print(next((a["browser_download_url"] for a in assets if a.get("name", "").endswith(".tar.gz")), ""))')"
-  [[ -n "$zyc_url" ]] || die "gagal mendapatkan URL rilis ZyC Clang terbaru"
+  local current_sublevel
+  current_sublevel="$(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')"
+  [[ -n "$current_sublevel" ]] || die "gagal membaca SUBLEVEL dari Makefile"
 
-  echo "Downloading: ${zyc_url}"
+  if (( current_sublevel >= TARGET_SUBLEVEL )); then
+    echo "Kernel sudah berada di 6.12.${current_sublevel}, skip upstream patch"
+    return 0
+  fi
 
-  local zyc_dir="${WORKSPACE}/zyc-clang"
-  rm -rf "$zyc_dir"
-  mkdir -p "$zyc_dir"
+  log "Upstreaming kernel source dari 6.12.${current_sublevel} ke 6.12.${TARGET_SUBLEVEL}"
 
-  curl -LSs --retry 3 --retry-delay 5 "$zyc_url" -o "${zyc_dir}/zyc-clang.tar.gz" \
-    || die "gagal mengunduh ZyC Clang dari ${zyc_url}"
+  local patch_url="https://cdn.kernel.org/pub/linux/kernel/v6.x/incr/patch-6.12.${current_sublevel}-${TARGET_SUBLEVEL}.xz"
+  local patch_xz="${WORKSPACE}/patch-6.12.${current_sublevel}-${TARGET_SUBLEVEL}.xz"
 
-  tar -xf "${zyc_dir}/zyc-clang.tar.gz" -C "$zyc_dir"
+  curl -fLSs --retry 3 --retry-delay 5 "$patch_url" -o "$patch_xz" \
+    || die "gagal mengunduh patch inkremental dari ${patch_url}"
 
-  local zyc_bin_dir
-  zyc_bin_dir="$(find "$zyc_dir" -maxdepth 3 -type f -name 'clang' -executable 2>/dev/null | head -n1 | xargs -r dirname)"
-  [[ -n "$zyc_bin_dir" ]] || die "binary clang tidak ditemukan setelah ekstrak ZyC Clang"
+  xz -dc "$patch_xz" | patch -p1 --forward --batch \
+    || die "konflik saat apply patch-6.12.${current_sublevel}-${TARGET_SUBLEVEL} (cek file .rej di kernel/common)"
 
-  local zyc_root
-  zyc_root="$(dirname "$zyc_bin_dir")"
+  rm -f "$patch_xz"
+  echo "Berhasil update source kernel ke 6.12.$(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')"
+}
+
+# ---------------------------------------------------------------------------
+# Stage: AOSP Prebuilt Clang 20 (clang-r547379) override
+# ---------------------------------------------------------------------------
+
+setup_aosp_clang20() {
+  log "Setting up AOSP Prebuilt Clang 20 (clang-r547379)"
 
   local target_clang_dir
   target_clang_dir="$(find "${KERNEL_DIR}/prebuilts/clang/host/linux-x86" -maxdepth 1 -mindepth 1 -type d -name 'clang-*' | sort -V | tail -n1 || true)"
   [[ -n "$target_clang_dir" ]] || die "folder prebuilt clang-* tidak ditemukan di ${KERNEL_DIR}/prebuilts/clang/host/linux-x86"
 
-  echo "Overriding ${target_clang_dir} with ${zyc_root}"
+  local aosp_clang_dir="${WORKSPACE}/aosp-clang20"
+  rm -rf "$aosp_clang_dir"
+
+  git clone --depth=1 --filter=blob:none --sparse \
+    https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 \
+    "$aosp_clang_dir" \
+    || die "gagal clone metadata AOSP prebuilts clang"
+
+  git -C "$aosp_clang_dir" sparse-checkout set clang-r547379 \
+    || die "gagal checkout clang-r547379"
+
+  local clang20_src="${aosp_clang_dir}/clang-r547379"
+  [[ -x "${clang20_src}/bin/clang" ]] || die "binary clang-r547379 tidak ditemukan"
+
+  echo "Overriding ${target_clang_dir} with clang-r547379"
   rm -rf "${target_clang_dir:?}"/*
-  cp -a "${zyc_root}/." "$target_clang_dir/"
+  cp -a "${clang20_src}/." "$target_clang_dir/"
+  rm -rf "$aosp_clang_dir"
+
   "${target_clang_dir}/bin/clang" --version | head -n2
 }
 
@@ -943,7 +969,8 @@ main() {
 
   setup_build_environment
   download_kernel
-  setup_zyc_clang
+  upstream_kernel_sublevel
+  setup_aosp_clang20
   set_build_timestamp
   extract_sublevel_and_name
   apply_kernel_fixes
