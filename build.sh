@@ -269,6 +269,46 @@ upstream_kernel_sublevel() {
     warn "Beberapa hunk gagal di-patch; hunk yang berhasil tetap masuk dan build dilanjutkan"
   fi
 
+  python3 - <<'PY'
+from pathlib import Path
+import re
+
+bpf_h = Path("include/linux/bpf.h")
+text = bpf_h.read_text(encoding="utf-8")
+
+if "sleepable_async_cb" not in text:
+    bpf_h.write_text(
+        re.sub(
+            r"(return\s+prog->sleepable\s*\|\|\s*)prog->aux->sleepable_async_cb(\s*;)",
+            r"\1false\2",
+            text,
+            count=1,
+        ),
+        encoding="utf-8",
+    )
+elif re.search(r"prog->aux->sleepable_async_cb", text):
+    struct_match = re.search(r"struct\s+bpf_prog_aux\s*\{.*?\n\};", text, flags=re.S)
+    if struct_match and "sleepable_async_cb" not in struct_match.group(0):
+        patched_struct = re.sub(
+            r"(\n\s*bool\s+sleepable\s*;)",
+            r"\1\n\tbool\t\t\tsleepable_async_cb;",
+            struct_match.group(0),
+            count=1,
+        )
+        if patched_struct == struct_match.group(0):
+            patched_struct = re.sub(
+                r"(\n\};)$",
+                r"\n\tbool\t\t\tsleepable_async_cb;\1",
+                struct_match.group(0),
+                count=1,
+            )
+        bpf_h.write_text(
+            text[: struct_match.start()] + patched_struct + text[struct_match.end() :],
+            encoding="utf-8",
+        )
+PY
+
+  grep -n "sleepable_async_cb" include/linux/bpf.h || true
   rm -f "$patch_xz"
   echo "SUBLEVEL di Makefile sekarang: $(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')"
 }
