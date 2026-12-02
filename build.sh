@@ -265,7 +265,7 @@ upstream_kernel_sublevel() {
   curl -fLSs --retry 3 --retry-delay 5 "$patch_url" -o "$patch_xz" \
     || die "gagal mengunduh patch inkremental dari ${patch_url}"
 
-  if ! xz -dc "$patch_xz" | patch -p1 --forward --batch --reject; then
+  if ! xz -dc "$patch_xz" | patch -p1 --forward --batch; then
     warn "Beberapa hunk gagal di-patch; hunk yang berhasil tetap masuk dan build dilanjutkan"
   fi
 
