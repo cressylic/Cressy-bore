@@ -241,8 +241,56 @@ download_kernel() {
 }
 
 # ---------------------------------------------------------------------------
-# Stage: AOSP Clang (${CLANG_REV})
+# Stage: AOSP Clang (${CLANG_REV}) + Kleaf toolchain declaration
 # ---------------------------------------------------------------------------
+
+_patch_kleaf_clang_version() {
+  local clang_parent="${KERNEL_DIR}/prebuilts/clang/host/linux-x86"
+  local clang_dest="${clang_parent}/${CLANG_REV}"
+
+  [[ -d "${KERNEL_DIR}/build/kernel/kleaf" ]] || return 0
+
+  local clang_ver
+  clang_ver="$("${clang_dest}/bin/clang++" -dumpversion 2>/dev/null || true)"
+  local clang_major="${clang_ver%%.*}"
+
+  if [[ ! -f "${clang_dest}/BUILD.bazel" ]]; then
+    local template_build
+    template_build="$(find "$clang_parent" -maxdepth 2 -mindepth 2 -name 'BUILD.bazel' ! -path "${clang_dest}/*" | head -n1 || true)"
+    if [[ -n "$template_build" ]]; then
+      cp "$template_build" "${clang_dest}/BUILD.bazel"
+      local old_rev
+      old_rev="$(basename "$(dirname "$template_build")")"
+      sed -i "s/${old_rev}/${CLANG_REV}/g" "${clang_dest}/BUILD.bazel"
+    fi
+  fi
+
+  local f
+  while IFS= read -r f; do
+    sed -i -E "s/clang-r[0-9]+/${CLANG_REV}/g" "$f"
+  done < <(grep -rlE 'clang-r[0-9]+' "${KERNEL_DIR}/build/kernel/kleaf" "${KERNEL_DIR}/common/build.config"* 2>/dev/null || true)
+
+  local ver_file
+  while IFS= read -r ver_file; do
+    if [[ -n "$clang_major" ]] && ! grep -q "\"${clang_major}\"" "$ver_file"; then
+      python3 - "$ver_file" "$CLANG_REV" "$clang_major" "$clang_ver" <<'PY'
+import re, sys
+
+path, rev, major, full_ver = sys.argv[1:5]
+with open(path, "r", encoding="utf-8") as f:
+    text = f.read()
+
+m = re.search(r'("clang-r[0-9]+"\s*:\s*"[^"]+"\s*,?)', text)
+if m and f'"{rev}"' not in text:
+    entry = f'"{rev}": "{full_ver or major}",\n    '
+    text = text[:m.start()] + entry + text[m.start():]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    print(f"Registered {rev} -> {full_ver or major} in {path}")
+PY
+    fi
+  done < <(grep -rlE 'clang-r[0-9]+' "${KERNEL_DIR}/build/kernel/kleaf" 2>/dev/null || true)
+}
 
 setup_aosp_clang20() {
   log "Setting up AOSP Clang (${CLANG_REV})"
@@ -276,16 +324,7 @@ setup_aosp_clang20() {
 
   [[ -f "${clang_dest}/include/c++/v1/filesystem" ]] || die "header <filesystem> tidak ada di ${clang_dest}"
 
-  local d
-  while IFS= read -r d; do
-    [[ -n "$d" && "$d" != "$clang_dest" ]] || continue
-    echo "Redirecting ${d} -> ${CLANG_REV}"
-    rm -rf "$d"
-    ln -sfn "$CLANG_REV" "$d"
-  done < <(find "$clang_parent" -maxdepth 1 -mindepth 1 -name 'clang-*' | sort -V || true)
-
-  ln -sfn "$CLANG_REV" "${clang_parent}/clang-r536225"
-  ln -sfn "$CLANG_REV" "${clang_parent}/clang-20"
+  _patch_kleaf_clang_version
 
   export PATH="${clang_dest}/bin:${PATH}"
   export LLVM=1 CC="clang" CXX="clang++" HOSTCC="clang" HOSTCXX="clang++"
