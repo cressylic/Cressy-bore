@@ -346,26 +346,34 @@ _ksu_apply_more_managers() {
 
   log "Applying more managers support to KernelSU-Next"
 
-  local kbuild_file=""
-  local candidate
-  for candidate in \
-    "${KERNEL_DIR}/KernelSU-Next/kernel/Kbuild" \
-    "${KERNEL_DIR}/common/drivers/kernelsu/kernel/Kbuild" \
-    "${KERNEL_DIR}/common/drivers/kernelsu/Kbuild"; do
-    if [[ -f "$candidate" ]]; then
-      kbuild_file="$candidate"
+  local ksu_kernel_dir=""
+  local dir_candidate
+  for dir_candidate in \
+    "${KERNEL_DIR}/KernelSU-Next/kernel" \
+    "${KERNEL_DIR}/common/drivers/kernelsu/kernel" \
+    "${KERNEL_DIR}/common/drivers/kernelsu"; do
+    if [[ -d "$dir_candidate" ]]; then
+      ksu_kernel_dir="$dir_candidate"
       break
     fi
   done
 
-  [[ -n "$kbuild_file" ]] || die "Kbuild for KernelSU-Next not found"
+  [[ -n "$ksu_kernel_dir" ]] || die "KernelSU-Next kernel directory not found"
+
+  local target_file
+  target_file="$(grep -rl 'KSU_NEXT_MANAGER_LIST' "$ksu_kernel_dir" 2>/dev/null | head -n1 || true)"
+
+  if [[ -z "$target_file" ]]; then
+    warn "KSU_NEXT_MANAGER_LIST not found in ${ksu_kernel_dir} (upstream KernelSU-Next likely renamed or removed it); skipping"
+    return 0
+  fi
 
   local extra_managers="0x375:484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588,0x384:a9462b8b98ea1ca7901b0cbdcebfaa35f0aa95e51b01d66e6b6d2c81b97746d8,0x396:f415f4ed9435427e1fdf7f1fccd4dbc07b3d6b8751e4dbcec6f19671f427870b,0x381:52d52d8c8bfbe53dc2b6ff1c613184e2c03013e090fe8905d8e3d5dc2658c2e4,0x377:d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64,0x35c:947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef,0x385:2b8a1087ec94d19ed3c0aa468fb6dcc3e0af5ea0d683bd64da20051847184e8e,0x2cc:2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"
 
-  EXTRA_MANAGERS="$extra_managers" KBUILD_FILE="$kbuild_file" python3 - <<'PY'
+  EXTRA_MANAGERS="$extra_managers" TARGET_FILE="$target_file" python3 - <<'PY'
 import os, re, sys
 
-path = os.environ["KBUILD_FILE"]
+path = os.environ["TARGET_FILE"]
 extra = os.environ["EXTRA_MANAGERS"]
 
 with open(path, "r", encoding="utf-8") as f:
@@ -386,10 +394,11 @@ new_content, count = re.subn(
 )
 
 if count == 0:
-    sys.exit(f"KSU_NEXT_MANAGER_LIST not found in {path}")
+    sys.exit(0)
 
 with open(path, "w", encoding="utf-8") as f:
     f.write(new_content)
+print(f"Updated KSU_NEXT_MANAGER_LIST in {path}")
 PY
 }
 
