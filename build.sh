@@ -15,7 +15,6 @@ set -euo pipefail
 readonly CUSTOM_REPO="https://github.com/Arkael-Dev/arkael-kernel-a12-5.10"
 readonly ANDROID_VERSION="android16"
 readonly KERNEL_VERSION="6.12"
-readonly TARGET_SUBLEVEL="120"
 readonly MANIFEST_SUBLEVEL="38"
 readonly OS_PATCH_LEVEL="2025-09"
 readonly VERSION="${ANDROID_VERSION}-${KERNEL_VERSION}"
@@ -166,7 +165,7 @@ setup_build_environment() {
   git clone --depth=1 https://github.com/Arkael-Dev/AnyKernel.git -b gki-2.0 "$AK3_DIR"
 
   sudo apt-get update -qq
-  sudo apt-get install -y -qq dwarves libelf-dev xz-utils
+  sudo apt-get install -y -qq dwarves libelf-dev
 }
 
 # ---------------------------------------------------------------------------
@@ -241,160 +240,14 @@ download_kernel() {
 }
 
 # ---------------------------------------------------------------------------
-# Stage: upstream kernel source to TARGET_SUBLEVEL (6.12.120)
-# ---------------------------------------------------------------------------
-
-upstream_kernel_sublevel() {
-  local common_dir="${KERNEL_DIR}/common"
-  cd "$common_dir"
-
-  local current_sublevel
-  current_sublevel="$(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')"
-  [[ -n "$current_sublevel" ]] || die "gagal membaca SUBLEVEL dari Makefile"
-
-  if (( current_sublevel >= TARGET_SUBLEVEL )); then
-    echo "Kernel sudah berada di 6.12.${current_sublevel}, skip upstream patch"
-    return 0
-  fi
-
-  log "Upstreaming kernel source dari 6.12.${current_sublevel} ke 6.12.${TARGET_SUBLEVEL}"
-
-  local patch_url="https://cdn.kernel.org/pub/linux/kernel/v6.x/incr/patch-6.12.${current_sublevel}-${TARGET_SUBLEVEL}.xz"
-  local patch_xz="${WORKSPACE}/patch-6.12.${current_sublevel}-${TARGET_SUBLEVEL}.xz"
-
-  curl -fLSs --retry 3 --retry-delay 5 "$patch_url" -o "$patch_xz" \
-    || die "gagal mengunduh patch inkremental dari ${patch_url}"
-
-  if ! xz -dc "$patch_xz" | patch -p1 --forward --batch; then
-    warn "Beberapa hunk gagal di-patch; hunk yang berhasil tetap masuk dan build dilanjutkan"
-  fi
-
-  python3 - <<'PY'
-from pathlib import Path
-import re
-
-# 1. include/linux/bpf.h
-bpf_p = Path("include/linux/bpf.h")
-bpf_rej = Path("include/linux/bpf.h.rej")
-if bpf_p.exists():
-    txt = bpf_p.read_text(encoding="utf-8")
-    m = re.search(r"(struct\s+bpf_prog_aux\s*\{)(.*?)(\n\};)", txt, flags=re.S)
-    if m:
-        head, body, tail = m.group(1), m.group(2), m.group(3)
-        if "sleepable_async_cb" not in body:
-            if re.search(r"^\tbool\s+attach_tracing_prog;[^\n]*$", body, flags=re.M):
-                body = re.sub(
-                    r"^(\tbool\s+attach_tracing_prog;[^\n]*)$",
-                    r"\1\n\tbool\t\t\tsleepable_async_cb; /* has a bpf_wq or bpf_task_work callback */",
-                    body,
-                    count=1,
-                    flags=re.M,
-                )
-            else:
-                body = body + "\n\tbool\t\t\tsleepable_async_cb; /* has a bpf_wq or bpf_task_work callback */"
-        body = re.sub(r"^\tbool\s+is_extended;[^\n]*\n", "", body, flags=re.M)
-        body = re.sub(
-            r"^(\tstruct mutex ext_mutex;)\s*/\*.*?\*/",
-            r"\1 /* mutex for freplace_link_cnt and prog_array_member_cnt */",
-            body,
-            count=1,
-            flags=re.M,
-        )
-        bpf_p.write_text(txt[: m.start()] + head + body + tail + txt[m.end() :], encoding="utf-8")
-if bpf_rej.exists():
-    bpf_rej.unlink()
-
-# 2. include/linux/sched.h
-sched_p = Path("include/linux/sched.h")
-sched_rej = Path("include/linux/sched.h.rej")
-if sched_p.exists():
-    txt = sched_p.read_text(encoding="utf-8")
-    if "dl_defer_idle" not in txt:
-        txt = re.sub(
-            r"^(\tunsigned int\s+dl_defer_running\s*:\s*1;[^\n]*)$",
-            r"\1\n\tunsigned int\t\t\tdl_defer_idle     : 1;",
-            txt,
-            count=1,
-            flags=re.M,
-        )
-        sched_p.write_text(txt, encoding="utf-8")
-if sched_rej.exists():
-    sched_rej.unlink()
-
-# 3. include/linux/ppp_channel.h
-ppp_p = Path("include/linux/ppp_channel.h")
-ppp_rej = Path("include/linux/ppp_channel.h.rej")
-if ppp_p.exists():
-    txt = ppp_p.read_text(encoding="utf-8")
-    if "xmit_offload" not in txt:
-        txt = re.sub(
-            r"^(\tbool\s+direct_xmit;[^\n]*)$",
-            r"\1\n\tbool\t\txmit_offload;\t/* accepts GSO and CHECKSUM_PARTIAL skbs */",
-            txt,
-            count=1,
-            flags=re.M,
-        )
-        ppp_p.write_text(txt, encoding="utf-8")
-if ppp_rej.exists():
-    ppp_rej.unlink()
-
-# 4. include/linux/blk-mq.h
-blkmq_p = Path("include/linux/blk-mq.h")
-blkmq_rej = Path("include/linux/blk-mq.h.rej")
-if blkmq_p.exists():
-    txt = blkmq_p.read_text(encoding="utf-8")
-    old = " *\t\t   and against a request queue being added to @tag_list.\n"
-    new = " *\t\t   and against a request queue being added to or removed from\n *\t\t   @tag_list.\n"
-    if old in txt:
-        blkmq_p.write_text(txt.replace(old, new, 1), encoding="utf-8")
-if blkmq_rej.exists():
-    blkmq_rej.unlink()
-
-# 5. arch/arm64/kernel/cpu_errata.c — ARM64_WORKAROUND_BROKEN_AMU_CORECNT
-errata = Path("arch/arm64/kernel/cpu_errata.c")
-if errata.exists():
-    txt = errata.read_text(encoding="utf-8")
-    if "ARM64_WORKAROUND_BROKEN_AMU_CORECNT" in txt:
-        m_cap = re.search(r"(\n\s*\.capability\s*=\s*ARM64_WORKAROUND_BROKEN_AMU_CORECNT\b)", txt)
-        if m_cap:
-            before = txt[: m_cap.start()]
-            blk_start = before.rfind("\n{")
-            if blk_start != -1:
-                arr_start = before.rfind("\nstatic ", 0, blk_start)
-                ins = arr_start if arr_start != -1 else blk_start
-                override = (
-                    "\n#ifdef ARM64_WORKAROUND_BROKEN_AMU_CORECNT\n"
-                    "#undef ARM64_WORKAROUND_BROKEN_AMU_CORECNT\n"
-                    "#endif\n"
-                    "#define ARM64_WORKAROUND_BROKEN_AMU_CORECNT (ARM64_CPUCAP_TYPE_WORKAROUND | 0xfff0)\n"
-                )
-                txt = txt[:ins] + override + txt[ins:]
-                errata.write_text(txt, encoding="utf-8")
-
-# 6. kernel/sched/deadline.c — dl_defer_idle -> dl_server_idle bila belum ada di sched_dl_entity
-deadline_c = Path("kernel/sched/deadline.c")
-if sched_p.exists() and deadline_c.exists():
-    sh_txt = sched_p.read_text(encoding="utf-8")
-    dl_txt = deadline_c.read_text(encoding="utf-8")
-    if "dl_defer_idle" not in sh_txt and "dl_defer_idle" in dl_txt:
-        dl_txt = re.sub(r"\bdl_defer_idle\b", "dl_server_idle", dl_txt)
-        deadline_c.write_text(dl_txt, encoding="utf-8")
-PY
-
-  rm -f "$patch_xz"
-  echo "SUBLEVEL di Makefile sekarang: $(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')"
-}
-
-# ---------------------------------------------------------------------------
-# Stage: AOSP Prebuilt Clang 20 (clang-r547379) override
+# Stage: Clang 20 (clang-r547379) only
 # ---------------------------------------------------------------------------
 
 setup_aosp_clang20() {
-  log "Setting up AOSP Prebuilt Clang 20 (clang-r547379)"
+  log "Setting up Clang 20 only (clang-r547379)"
 
-  local target_clang_dir
-  target_clang_dir="$(find "${KERNEL_DIR}/prebuilts/clang/host/linux-x86" -maxdepth 1 -mindepth 1 -type d -name 'clang-*' | sort -V | tail -n1 || true)"
-  [[ -n "$target_clang_dir" ]] || die "folder prebuilt clang-* tidak ditemukan di ${KERNEL_DIR}/prebuilts/clang/host/linux-x86"
+  local clang_parent="${KERNEL_DIR}/prebuilts/clang/host/linux-x86"
+  [[ -d "$clang_parent" ]] || die "direktori ${clang_parent} tidak ditemukan"
 
   local aosp_clang_dir="${WORKSPACE}/aosp-clang20"
   rm -rf "$aosp_clang_dir"
@@ -410,12 +263,33 @@ setup_aosp_clang20() {
   local clang20_src="${aosp_clang_dir}/clang-r547379"
   [[ -x "${clang20_src}/bin/clang" ]] || die "binary clang-r547379 tidak ditemukan"
 
-  echo "Overriding ${target_clang_dir} with clang-r547379"
-  rm -rf "${target_clang_dir:?}"/*
-  cp -a "${clang20_src}/." "$target_clang_dir/"
+  local clang_dirs=()
+  while IFS= read -r d; do
+    [[ -n "$d" ]] && clang_dirs+=("$d")
+  done < <(find "$clang_parent" -maxdepth 1 -mindepth 1 -type d -name 'clang-*' | sort -V || true)
+
+  if (( ${#clang_dirs[@]} == 0 )); then
+    clang_dirs=("${clang_parent}/clang-r547379")
+  fi
+
+  local primary_clang="${clang_dirs[-1]}"
+  local d
+  for d in "${clang_dirs[@]}"; do
+    echo "Replacing ${d} with Clang 20 (clang-r547379)"
+    rm -rf "${d:?}"/*
+    cp -a "${clang20_src}/." "$d/"
+  done
+
+  if [[ ! -e "${clang_parent}/clang-20" ]]; then
+    ln -sfn "$(basename "$primary_clang")" "${clang_parent}/clang-20"
+  fi
+
   rm -rf "$aosp_clang_dir"
 
-  "${target_clang_dir}/bin/clang" --version | head -n2
+  export PATH="${primary_clang}/bin:${PATH}"
+  export LLVM=1 CC="clang" HOSTCC="clang"
+
+  "${primary_clang}/bin/clang" --version | head -n2
 }
 
 # ---------------------------------------------------------------------------
@@ -1082,7 +956,6 @@ main() {
 
   setup_build_environment
   download_kernel
-  upstream_kernel_sublevel
   setup_aosp_clang20
   set_build_timestamp
   extract_sublevel_and_name
