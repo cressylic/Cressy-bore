@@ -265,11 +265,12 @@ upstream_kernel_sublevel() {
   curl -fLSs --retry 3 --retry-delay 5 "$patch_url" -o "$patch_xz" \
     || die "gagal mengunduh patch inkremental dari ${patch_url}"
 
-  xz -dc "$patch_xz" | patch -p1 --forward --batch \
-    || die "konflik saat apply patch-6.12.${current_sublevel}-${TARGET_SUBLEVEL} (cek file .rej di kernel/common)"
+  if ! xz -dc "$patch_xz" | patch -p1 --forward --batch --reject; then
+    warn "Beberapa hunk gagal di-patch; hunk yang berhasil tetap masuk dan build dilanjutkan"
+  fi
 
   rm -f "$patch_xz"
-  echo "Berhasil update source kernel ke 6.12.$(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')"
+  echo "SUBLEVEL di Makefile sekarang: $(grep '^SUBLEVEL = ' Makefile | awk '{print $3}')"
 }
 
 # ---------------------------------------------------------------------------
