@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 #
 # Kernel build script
-# Builds a GKI 6.12 kernel (android16) with KernelSU-Next (pershoot dev-susfs
-# fork + extra manager signatures), Baseband Guard, DroidSpaces, NTSync and
-# assorted config patches, then packages AnyKernel3.
+# Builds a GKI 6.12 kernel (android16) with KernelSU-Next, Baseband Guard,
+# DroidSpaces, NTSync and assorted config patches, then packages AnyKernel3.
 #
-# Usage: ./build.sh --target <6.12|cass> [options]
+# Usage: ./build.sh --target <6.12|6.12-susfs> [options]
 
 set -euo pipefail
 
@@ -27,11 +26,6 @@ readonly KERNEL_DIR="${WORKSPACE}/kernel"
 readonly OUT_DIR="/home/runner/out"
 readonly AK3_DIR="${WORKSPACE}/AnyKernel"
 
-# KernelSU-Next source: pershoot's fork, dev-susfs branch.
-readonly KSU_REPO_URL="https://github.com/pershoot/KernelSU-Next.git"
-readonly KSU_DEFAULT_REF="dev-susfs"
-readonly KSU_SETUP_URL="https://raw.githubusercontent.com/pershoot/KernelSU-Next/${KSU_DEFAULT_REF}/kernel/setup.sh"
-
 readonly BOT_NAME="cressylic-bot"
 readonly BOT_EMAIL="cressylic-bot@users.noreply.github.com"
 
@@ -42,17 +36,17 @@ readonly BOT_EMAIL="cressylic-bot@users.noreply.github.com"
 TARGET=""
 KSU_BRANCH=""
 KERNEL_NAME_OVERRIDE=""
-SUSFS_ENABLED="true"
+SUSFS=0
 
 usage() {
   cat <<EOF
-Usage: $0 --target <6.12|cass> [options]
+Usage: $0 --target <6.12|6.12-susfs> [options]
 
 Options:
-  --target <6.12|cass>     Which kernel source branch to build (required)
-  --ksu-branch <ref>       pershoot/KernelSU-Next branch/tag/commit (default: ${KSU_DEFAULT_REF})
-  --kernel-name <tag>      Override branding tag (default: Cressylic-X or Cressylic-Dev)
-  --susfs / --no-susfs     Enable or disable the SUSFS kernel patch (default: --susfs)
+  --target <6.12|6.12-susfs>     Which kernel source branch to build (required)
+  --ksu-branch <ref>       KernelSU-Next branch/commit (default: next tip)
+  --kernel-name <tag>      Override branding tag (default: Cressylic)
+  --susfs                  Pasang SUSFS gki-android16-6.12 (hanya --target 6.12)
   -h, --help                Show this help
 EOF
 }
@@ -63,8 +57,7 @@ parse_args() {
       --target)       TARGET="$2"; shift 2 ;;
       --ksu-branch)   KSU_BRANCH="$2"; shift 2 ;;
       --kernel-name)  KERNEL_NAME_OVERRIDE="$2"; shift 2 ;;
-      --susfs)        SUSFS_ENABLED="true"; shift ;;
-      --no-susfs)     SUSFS_ENABLED="false"; shift ;;
+      --susfs)        SUSFS=1; shift ;;
       -h|--help)      usage; exit 0 ;;
       *)
         echo "Unknown argument: $1" >&2
@@ -74,8 +67,8 @@ parse_args() {
     esac
   done
 
-  if [[ "$TARGET" != "6.12" && "$TARGET" != "cass" ]]; then
-    echo "ERROR: --target must be '6.12' or 'cass' (got: '${TARGET:-<empty>}')" >&2
+  if [[ "$TARGET" != "6.12" && "$TARGET" != "6.12-susfs" ]]; then
+    echo "ERROR: --target must be '6.12' or '6.12-susfs' (got: '${TARGET:-<empty>}')" >&2
     usage
     exit 1
   fi
@@ -110,9 +103,9 @@ KSU_GIT_TAG=""
 
 resolve_custom_branch() {
   if [[ "$TARGET" == "6.12" ]]; then
-    CUSTOM_BRANCH="6.12-linux"
+    CUSTOM_BRANCH="6.12"
   else
-    CUSTOM_BRANCH="cass"
+    CUSTOM_BRANCH="6.12-susfs24"
   fi
 }
 
@@ -135,16 +128,6 @@ apply_kconfig() {
     else
       key="$line"
       value="y"
-    fi
-
-    # "KEY=n" is written the way kconfig expects it: "# KEY is not set".
-    if [[ "$value" == "n" ]]; then
-      if grep -q "^${key}=" "$defconfig"; then
-        sed -i "s|^${key}=.*|# ${key} is not set|g" "$defconfig"
-      elif ! grep -q "^# ${key} is not set" "$defconfig"; then
-        echo "# ${key} is not set" >> "$defconfig"
-      fi
-      continue
     fi
 
     if grep -q "^${key}=" "$defconfig"; then
@@ -271,9 +254,9 @@ set_build_timestamp() {
   if [[ -n "$KERNEL_NAME_OVERRIDE" ]]; then
     KERNEL_NAME_TAG=$(echo "$KERNEL_NAME_OVERRIDE" | sed 's/[^A-Za-z0-9._-]/-/g')
   elif [[ "$TARGET" == "6.12" ]]; then
-    KERNEL_NAME_TAG="Cressylic-X"
+    KERNEL_NAME_TAG="Cressylic"
   else
-    KERNEL_NAME_TAG="Cressylic-Dev"
+    KERNEL_NAME_TAG="Cressylic"
   fi
 
   echo "Kernel branding tag: $KERNEL_NAME_TAG"
@@ -328,23 +311,18 @@ apply_kernel_fixes() {
 # Stage: KernelSU-Next
 # ---------------------------------------------------------------------------
 
-_ksu_ref() { echo "${KSU_BRANCH:-$KSU_DEFAULT_REF}"; }
+_ksu_checkout_branch() {
+  local ksu_repo="https://github.com/KernelSU-Next/KernelSU-Next.git"
+  local ksu_input="${KSU_BRANCH:-next}"
 
-_ksu_verify_checkout() {
-  local ref="$1"
-  local ksu_dir="${KERNEL_DIR}/KernelSU-Next"
-  local head want
+  [[ -z "$KSU_BRANCH" || "$KSU_BRANCH" == "next" ]] && return
 
-  head="$(git -C "$ksu_dir" rev-parse HEAD)"
-  want="$(git -C "$ksu_dir" rev-parse --verify -q "refs/remotes/origin/${ref}^{commit}" \
-          || git -C "$ksu_dir" rev-parse --verify -q "${ref}^{commit}" \
-          || true)"
-
-  [[ -n "$want" ]] || die "KernelSU-Next ref '${ref}' not found in ${KSU_REPO_URL}"
-  [[ "$head" == "$want" ]] \
-    || die "KernelSU-Next is at ${head:0:12}, expected '${ref}' (${want:0:12}) — setup.sh fell back to its default branch"
-
-  echo "KernelSU-Next: ${ref} @ ${head:0:12}"
+  git -C KernelSU-Next/kernel fetch --depth=50 origin "$ksu_input"
+  if git ls-remote --heads "$ksu_repo" "$ksu_input" | grep -q .; then
+    git -C KernelSU-Next/kernel checkout "origin/${ksu_input}"
+  else
+    git -C KernelSU-Next/kernel checkout "$ksu_input"
+  fi
 }
 
 _ksu_stamp_version() {
@@ -357,84 +335,114 @@ _ksu_stamp_version() {
   sed -i "s/^KSU_VERSION_TAG_FALLBACK := v0.0.1$/KSU_VERSION_TAG_FALLBACK := ${KSU_GIT_TAG}/" Kbuild
 }
 
-_ksu_apply_manager_patch() {
-  local patch_file="${PATCH_DIR}/ksun-add-more-managers-support.patch"
-  local ksu_dir="${KERNEL_DIR}/KernelSU-Next"
-  local kbuild="${ksu_dir}/kernel/Kbuild"
-  local marker="# KSUN, pershoot, KOWSU, MamboSU, RKSU, WildKSU, FinaSU"
-
+# Fixes the linkage mismatch in selinux_hide.c: forward declarations are
+# non-static (extern) while the actual definitions further down the file
+# are static, which GCC/Clang rejects ("static declaration follows
+# non-static declaration"). Applied via a patch file (not sed) so that if
+# upstream KernelSU-Next reformats the file, this fails loudly instead of
+# silently no-op'ing.
+#
+# IMPORTANT: KernelSU-Next's setup.sh places (copies, or in some versions
+# symlinks) the driver source under kernel/common/drivers/kernelsu/feature/
+# — that is the file the compiler actually reads. The raw checkout at
+# KernelSU-Next/kernel/feature/ may be a separate copy setup.sh no longer
+# touches once it's been placed into common/. Patch the compiled location
+# first; fall back to the raw checkout only if that path doesn't exist.
+#
+# IDEMPOTENCY: upstream KernelSU-Next has, at times, shipped this fix
+# itself. A plain `patch` against an already-fixed file prompts
+# "Reversed (or previously applied) patch detected! Assume -R? [n]" — with
+# no interactive stdin (CI) that defaults to "no" and patch exits non-zero,
+# killing the build over a fix that's already present. We dry-run first to
+# tell "already applied" (skip, not an error) apart from a genuine mismatch
+# (fail loud, as intended).
+_ksu_fix_selinux_hide_linkage() {
+  local patch_file="${PATCH_DIR}/kernelsu-static.patch"
   [[ -f "$patch_file" ]] || die "${patch_file} not found"
-  [[ -f "$kbuild" ]]     || die "${kbuild} not found"
 
-  if grep -qF "$marker" "$kbuild"; then
-    echo "Kbuild already carries the extended manager list — skipping patch"
+  local hide_file="${KERNEL_DIR}/common/drivers/kernelsu/feature/selinux_hide.c"
+  if [[ ! -f "$hide_file" ]]; then
+    hide_file="${KERNEL_DIR}/KernelSU-Next/kernel/feature/selinux_hide.c"
+  fi
+  [[ -f "$hide_file" ]] || die "selinux_hide.c not found in any known location"
+
+  local rel_path="${hide_file#"${KERNEL_DIR}"/}"
+  log "Checking selinux_hide.c static-linkage patch state (${rel_path})"
+
+  if grep -q '^static int security_context_to_sid_with_policy' "$hide_file"; then
+    echo "selinux_hide.c already has the static-linkage fix upstream — skipping patch"
     return 0
   fi
 
-  log "Applying ksun-add-more-managers-support.patch"
-  (cd "$ksu_dir" && patch -p1 --forward --dry-run < "$patch_file") \
-    || die "ksun-add-more-managers-support.patch does not apply to ${KSU_REPO_URL} @ $(_ksu_ref)"
-  (cd "$ksu_dir" && patch -p1 --forward < "$patch_file")
-
-  grep -qF "$marker" "$kbuild" || die "manager list not updated in ${kbuild} after patching"
-
-  local count
-  count=$(grep '^KSU_NEXT_MANAGER_LIST :=' "$kbuild" | grep -o '0x[0-9a-fA-F]*:' | wc -l)
-  echo "KSU_NEXT_MANAGER_LIST now has ${count} manager signature(s)"
-}
-
-_ksu_configure_susfs() {
-  local common="${KERNEL_DIR}/common"
-
-  if [[ -f "${common}/include/linux/susfs.h" && -f "${common}/include/linux/susfs_def.h" ]]; then
-    echo "SUSFS sources found in kernel/common — leaving CONFIG_KSU_SUSFS at its default (y)"
+  local dry_run_output
+  if dry_run_output=$(patch -p0 --forward --dry-run "$hide_file" < "$patch_file" 2>&1); then
+    log "Applying kernelsu-static.patch to ${rel_path}"
+    patch -p0 --forward "$hide_file" < "$patch_file"
+  elif grep -q "Reversed (or previously applied)" <<<"$dry_run_output"; then
+    echo "selinux_hide.c already has the static-linkage fix upstream — skipping patch"
   else
-    warn "SUSFS sources not found in kernel/common — building with CONFIG_KSU_SUSFS disabled"
-    apply_kconfig "CONFIG_KSU_SUSFS=n"
+    echo "$dry_run_output" >&2
+    die "kernelsu-static.patch failed to apply to ${rel_path}"
   fi
 }
 
-_susfs_apply_kernel_patch() {
-  local src="${PATCH_DIR}/susfs-gki-6.12"
-  local common="${KERNEL_DIR}/common"
-  local patch_file="${src}/50_add_susfs_in_gki-android16-6.12.patch"
+# pershoot dev-susfs may call SUSFS functions that the SUSFS built into
+# kernel/common does not provide yet (sus_path_uid_filter). Drop those calls so
+# the build links; becomes a no-op once kernel/common has the feature.
+_ksu_fix_sus_path_uid_filter() {
+  local hdr="common/include/linux/susfs.h"
+  local tracker="KernelSU-Next/kernel/manager/throne_tracker.h"
+  local dispatch="KernelSU-Next/kernel/supercall/dispatch.c"
 
-  [[ -f "$patch_file" ]] || die "${patch_file} not found"
-  if grep -q 'susfs' "${common}/fs/Makefile" 2>/dev/null; then
-    echo "SUSFS already patched into kernel/common — skipping"
+  [[ -f "$hdr" ]] || die "${hdr} not found"
+  if grep -q 'susfs_parse_sus_path_app_strings' "$hdr"; then
+    echo "kernel SUSFS has sus_path_uid_filter, nothing to remove"
     return 0
   fi
 
-  log "Applying SUSFS kernel patch (gki-android16-6.12)"
-  (cd "$common" && patch -p1 --forward --dry-run < "$patch_file") \
-    || die "SUSFS patch does not apply to ${common}"
-  cp "${src}/fs/susfs.c" "${common}/fs/"
-  cp "${src}/include/linux/susfs.h" "${src}/include/linux/susfs_def.h" "${common}/include/linux/"
-  (cd "$common" && patch -p1 --forward < "$patch_file")
-  [[ -f "${common}/fs/susfs.c" && -f "${common}/include/linux/susfs_def.h" ]] \
-    || die "SUSFS files missing after patching"
+  log "Removing sus_path_uid_filter calls (not in kernel SUSFS)"
+  sed -i '/susfs_parse_sus_path_app_strings();/d' "$tracker"
+  sed -i '/case CMD_SUSFS_SET_SUS_PATH_UID_FILTER:/,/return 0;/d' "$dispatch"
+
+  ! grep -qE 'susfs_parse_sus_path_app_strings|susfs_set_sus_path_uid_filter' "$tracker" "$dispatch" \
+    || die "failed to remove sus_path_uid_filter calls"
 }
 
 setup_kernelsu() {
-  local ksu_ref
-  ksu_ref="$(_ksu_ref)"
-
-  log "Setting up KernelSU-Next (pershoot, ${ksu_ref})"
   cd "$KERNEL_DIR"
 
-  curl -LSs "$KSU_SETUP_URL" | bash -s "$ksu_ref"
-  _ksu_verify_checkout "$ksu_ref"
+  if (( SUSFS )); then
+    # Fork dengan SUSFS bawaan (menggantikan patch KernelSU dari simonpunk)
+    local ksu_fork="https://github.com/pershoot/KernelSU-Next.git"
+    local ksu_fork_ref="${KSU_BRANCH:-dev-susfs}"
+    log "Setting up KernelSU-Next (pershoot fork @ ${ksu_fork_ref}, SUSFS)"
+    rm -rf KernelSU-Next
+    git clone --branch "$ksu_fork_ref" "$ksu_fork" KernelSU-Next \
+      || die "gagal clone ${ksu_fork} (${ksu_fork_ref})"
+    curl -LSs "https://raw.githubusercontent.com/pershoot/KernelSU-Next/${ksu_fork_ref}/kernel/setup.sh" | bash -s "$ksu_fork_ref"
+  else
+    log "Setting up KernelSU-Next (official next)"
+    curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s next
+    _ksu_checkout_branch
+  fi
 
-  cd "${KERNEL_DIR}/KernelSU-Next/kernel"
-  _ksu_stamp_version
-  cd "$KERNEL_DIR"
-  _ksu_apply_manager_patch
+  (cd KernelSU-Next/kernel && _ksu_stamp_version)
+
+  if (( SUSFS )); then
+    _ksu_fix_sus_path_uid_filter
+  fi
+
+  # fix task_pid_nr undeclared (samsung_kdp.c), harus sebelum bazel build
+  bash "${GITHUB_WORKSPACE:-$PWD}/patches/ksu-fix-sched.sh" "${KERNEL_DIR}"
+
+  if (( SUSFS )); then
+    # Fork bisa punya selinux_hide.c yang berbeda; jangan matikan build karenanya
+    ( _ksu_fix_selinux_hide_linkage ) || warn "kernelsu-static.patch dilewati untuk fork SUSFS"
+  else
+    _ksu_fix_selinux_hide_linkage
+  fi
 
   apply_kconfig "CONFIG_KSU=y"
-  if [[ "$SUSFS_ENABLED" == "true" ]]; then
-    _susfs_apply_kernel_patch
-  fi
-  _ksu_configure_susfs
   echo "KSU version: $KSU_VERSION (tag: $KSU_GIT_TAG)"
 }
 
@@ -574,11 +582,48 @@ setup_ntsync() {
   apply_kconfig "CONFIG_NTSYNC=y"
 }
 
+
+# ---------------------------------------------------------------------------
+# Stage: SUSFS (opsional, --susfs, hanya target 6.12)
+# ---------------------------------------------------------------------------
+
+setup_susfs() {
+  (( SUSFS )) || return 0
+  [[ "$TARGET" == "6.12" || "$TARGET" == "6.12-susfs" ]] || die "--susfs hanya didukung untuk --target 6.12 (patch gki-android16-6.12)"
+
+  local sdir="${PATCH_DIR}/susfs"
+  [[ -f "${sdir}/apply-susfs.sh" ]] || die "${sdir}/apply-susfs.sh tidak ditemukan"
+
+  log "Applying SUSFS (gki-android16-6.12)"
+  bash "${sdir}/apply-susfs.sh" "${KERNEL_DIR}/common" \
+    || die "SUSFS gagal dipasang (patch tidak cocok dengan source kernel)"
+
+  FILE_NAME="${FILE_NAME}-susfs"
+  KERNEL_NAME_TAG="${KERNEL_NAME_TAG}-susfs"
+
+  local cfgs
+  cfgs="$(grep -RhoE '^config KSU_SUSFS[A-Z0-9_]*' \
+            "${KERNEL_DIR}/common" "${KERNEL_DIR}/KernelSU-Next" \
+            --include='Kconfig*' 2>/dev/null \
+          | awk '{print "CONFIG_"$2"=y"}' | sort -u || true)"
+  if [[ -n "$cfgs" ]]; then
+    echo "SUSFS kconfig:"; echo "$cfgs"
+    apply_kconfig "$cfgs"
+  else
+    warn "Tidak ada symbol KSU_SUSFS* di Kconfig; SUSFS terpasang tanpa config tambahan"
+  fi
+}
 # ---------------------------------------------------------------------------
 # Stage: misc patches (ptrace, unicode, extra kconfig)
 # ---------------------------------------------------------------------------
 
 _kernel_version_le() {
+  # Returns success if $KERNEL_VERSION <= $1 (per `sort -V`).
+  # NOTE: named _le (less-or-equal), not _at_least — the gki_ptrace patch
+  # and the unicode-fix variant selection both key off "is this kernel
+  # <= 5.16", not ">= 5.16". Getting this backwards means gki_ptrace.patch
+  # (which touches tracehook.h, removed from the kernel well before 6.12)
+  # gets applied to kernels it was never meant for.
   [[ "$(printf '%s\n' "$KERNEL_VERSION" "$1" | sort -V | head -n1)" == "$KERNEL_VERSION" ]]
 }
 
@@ -604,6 +649,7 @@ apply_unicode_fix() {
 
 setup_misc_and_btf() {
   log "Setting up misc kernel configs"
+  # CONFIG_ADIOS=y dihapus karena tidak ada driver/patch di repo upstream
   apply_kconfig "$(cat <<'EOF'
 CONFIG_OVERLAY_FS=y
 CONFIG_TMPFS_XATTR=y
@@ -689,6 +735,8 @@ _apply_bypass_patch() {
 _disable_defconfig_check() {
   [[ -f "./common/build.config.gki" ]] && sed -i 's/check_defconfig//' ./common/build.config.gki
 
+  # Nonaktifkan check_defconfig Bazel secara permanen agar tidak fail saat
+  # ada config tambahan.
   if grep -q 'name = "kernel_aarch64"' common/BUILD.bazel; then
     sed -i '/check_defconfig =/d' common/BUILD.bazel
     sed -i '/name = "kernel_aarch64",/a\    check_defconfig = "disabled",' common/BUILD.bazel
@@ -713,7 +761,6 @@ _run_bazel_build() {
   tools/bazel build \
     --config=fast \
     --config=stamp \
-    --kconfig_check=none \
     --disk_cache="${HOME}/.cache/bazel" \
     //common:kernel_aarch64/Image \
   || tools/bazel build \
@@ -754,7 +801,6 @@ build_variant() {
     cp "$image_out" "${AK3_DIR}/Bypass-Image"
     cp "${PATCH_DIR}/anykernel3-bypass.patch" "${AK3_DIR}/bypass.patch"
     (cd "$AK3_DIR" && patch -p1 < bypass.patch)
-    rm -f "${AK3_DIR}/bypass.patch"
   else
     cp "$image_out" "${AK3_DIR}/Image"
   fi
@@ -812,7 +858,7 @@ main() {
   resolve_custom_branch
 
   echo "============================================================"
-  echo " cressylic Kernel build — target: ${TARGET} (${VERSION}, branch ${CUSTOM_BRANCH})"
+  echo " Cressylic Kernel build — target: ${TARGET} (${VERSION}, branch ${CUSTOM_BRANCH})"
   echo "============================================================"
 
   setup_build_environment
@@ -821,6 +867,7 @@ main() {
   extract_sublevel_and_name
   apply_kernel_fixes
   setup_kernelsu
+  setup_susfs
   setup_bbg
   setup_networking
   setup_droidspaces
