@@ -150,14 +150,13 @@ setup_build_environment() {
   git config --global user.name "$BOT_NAME"
   git config --global user.email "$BOT_EMAIL"
 
-  mkdir -p "$KERNEL_DIR"
+  mkdir -p "$KERNEL_DIR" "${WORKSPACE}/git-repo"
 
-  if ! command -v repo >/dev/null 2>&1; then
-    mkdir -p "${WORKSPACE}/git-repo"
-    curl -L https://storage.googleapis.com/git-repo-downloads/repo -o "${WORKSPACE}/git-repo/repo"
+  if [[ ! -x "${WORKSPACE}/git-repo/repo" ]]; then
+    curl -LSs https://storage.googleapis.com/git-repo-downloads/repo -o "${WORKSPACE}/git-repo/repo"
     chmod +x "${WORKSPACE}/git-repo/repo"
-    export PATH="${WORKSPACE}/git-repo:${PATH}"
   fi
+  export PATH="${WORKSPACE}/git-repo:${PATH}"
 
   rm -rf "${WORKSPACE}/kernel_patches"
   git clone --depth=1 https://github.com/WildKernels/kernel_patches.git "${WORKSPACE}/kernel_patches"
@@ -177,6 +176,12 @@ _repo_init() {
   local formatted_branch="$1"
   repo init -u https://android.googlesource.com/kernel/manifest \
     -b "common-${formatted_branch}" --depth=1
+
+  if [[ -f ".repo/repo/repo" ]]; then
+    cp ".repo/repo/repo" "${WORKSPACE}/git-repo/repo"
+    chmod +x "${WORKSPACE}/git-repo/repo"
+    echo "Updated repo launcher: $("${WORKSPACE}/git-repo/repo" --version 2>&1 || true)"
+  fi
 
   local remote_branch
   remote_branch=$(git ls-remote https://android.googlesource.com/kernel/common "${formatted_branch}")
@@ -615,6 +620,7 @@ setup_ntsync() {
 
 setup_susfs() {
   (( SUSFS )) || return 0
+  [[ "$TARGET" == "6.12" || "$TARGET" == "6.12-susfs" ]] || die "--susfs hanya didukung untuk --target 6.12 (patch gki-android16-6.12)"
 
   local sdir="${PATCH_DIR}/susfs"
   [[ -f "${sdir}/apply-susfs.sh" ]] || die "${sdir}/apply-susfs.sh tidak ditemukan"
