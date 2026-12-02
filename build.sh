@@ -240,6 +240,46 @@ download_kernel() {
 }
 
 # ---------------------------------------------------------------------------
+# Stage: ZyC Clang prebuilt override
+# ---------------------------------------------------------------------------
+
+setup_zyc_clang() {
+  log "Setting up ZyC Clang prebuilt override"
+
+  local zyc_url
+  zyc_url="$(curl -LSs --retry 3 --retry-delay 3 https://api.github.com/repos/ZyCromerZ/Clang/releases/latest \
+    | python3 -c 'import sys, json; assets = json.load(sys.stdin).get("assets", []); print(next((a["browser_download_url"] for a in assets if a.get("name", "").endswith(".tar.gz")), ""))')"
+  [[ -n "$zyc_url" ]] || die "gagal mendapatkan URL rilis ZyC Clang terbaru"
+
+  echo "Downloading: ${zyc_url}"
+
+  local zyc_dir="${WORKSPACE}/zyc-clang"
+  rm -rf "$zyc_dir"
+  mkdir -p "$zyc_dir"
+
+  curl -LSs --retry 3 --retry-delay 5 "$zyc_url" -o "${zyc_dir}/zyc-clang.tar.gz" \
+    || die "gagal mengunduh ZyC Clang dari ${zyc_url}"
+
+  tar -xf "${zyc_dir}/zyc-clang.tar.gz" -C "$zyc_dir"
+
+  local zyc_bin_dir
+  zyc_bin_dir="$(find "$zyc_dir" -maxdepth 3 -type f -name 'clang' -executable 2>/dev/null | head -n1 | xargs -r dirname)"
+  [[ -n "$zyc_bin_dir" ]] || die "binary clang tidak ditemukan setelah ekstrak ZyC Clang"
+
+  local zyc_root
+  zyc_root="$(dirname "$zyc_bin_dir")"
+
+  local target_clang_dir
+  target_clang_dir="$(find "${KERNEL_DIR}/prebuilts/clang/host/linux-x86" -maxdepth 1 -mindepth 1 -type d -name 'clang-*' | sort -V | tail -n1 || true)"
+  [[ -n "$target_clang_dir" ]] || die "folder prebuilt clang-* tidak ditemukan di ${KERNEL_DIR}/prebuilts/clang/host/linux-x86"
+
+  echo "Overriding ${target_clang_dir} with ${zyc_root}"
+  rm -rf "${target_clang_dir:?}"/*
+  cp -a "${zyc_root}/." "$target_clang_dir/"
+  "${target_clang_dir}/bin/clang" --version | head -n2
+}
+
+# ---------------------------------------------------------------------------
 # Stage: build metadata (timestamp, branding tag, output file name)
 # ---------------------------------------------------------------------------
 
@@ -903,6 +943,7 @@ main() {
 
   setup_build_environment
   download_kernel
+  setup_zyc_clang
   set_build_timestamp
   extract_sublevel_and_name
   apply_kernel_fixes
