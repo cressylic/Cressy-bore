@@ -667,9 +667,9 @@ apply_kernel_branding() {
   log "Applying kernel branding: $KERNEL_NAME_TAG"
   cd "${KERNEL_DIR}/common"
 
-  local kernel_string="${KERNEL_VERSION}.${SUBLEVEL}-${ANDROID_VERSION}"
+  local kernel_string="${KERNEL_VERSION}.${SUBLEVEL}"
   sed -i '$d' scripts/setlocalversion
-  echo "echo \"${kernel_string}-${KERNEL_NAME_TAG}\"" >> scripts/setlocalversion
+  echo "echo \"${kernel_string}-${KERNEL_NAME_TAG}-${ANDROID_VERSION}\"" >> scripts/setlocalversion
   chmod +x scripts/setlocalversion
 }
 
