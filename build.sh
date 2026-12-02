@@ -18,6 +18,7 @@ readonly KERNEL_VERSION="6.12"
 readonly MANIFEST_SUBLEVEL="38"
 readonly OS_PATCH_LEVEL="2025-09"
 readonly VERSION="${ANDROID_VERSION}-${KERNEL_VERSION}"
+readonly CLANG_REV="clang-r614150"
 
 readonly WORKSPACE="$(pwd)"
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -240,19 +241,19 @@ download_kernel() {
 }
 
 # ---------------------------------------------------------------------------
-# Stage: Clang 20 (clang-r547379) only
+# Stage: AOSP Clang (${CLANG_REV})
 # ---------------------------------------------------------------------------
 
 setup_aosp_clang20() {
-  log "Setting up Clang 20 only (clang-r547379)"
+  log "Setting up AOSP Clang (${CLANG_REV})"
 
   local clang_parent="${KERNEL_DIR}/prebuilts/clang/host/linux-x86"
   mkdir -p "$clang_parent"
 
-  local clang20_dest="${clang_parent}/clang-r547379"
-  local aosp_clang_dir="${WORKSPACE}/aosp-clang20"
+  local clang_dest="${clang_parent}/${CLANG_REV}"
+  local aosp_clang_dir="${WORKSPACE}/aosp-clang-${CLANG_REV}"
 
-  if [[ ! -f "${clang20_dest}/include/c++/v1/filesystem" || ! -x "${clang20_dest}/bin/clang++" ]]; then
+  if [[ ! -f "${clang_dest}/include/c++/v1/filesystem" || ! -x "${clang_dest}/bin/clang++" ]]; then
     rm -rf "$aosp_clang_dir"
 
     git clone --depth=1 --sparse \
@@ -260,36 +261,36 @@ setup_aosp_clang20() {
       "$aosp_clang_dir" \
       || die "gagal clone AOSP prebuilts clang"
 
-    git -C "$aosp_clang_dir" sparse-checkout set --cone clang-r547379 \
-      || die "gagal checkout clang-r547379"
+    git -C "$aosp_clang_dir" sparse-checkout set --cone "$CLANG_REV" \
+      || die "gagal checkout ${CLANG_REV}"
 
-    local clang20_src="${aosp_clang_dir}/clang-r547379"
-    [[ -x "${clang20_src}/bin/clang++" ]] || die "binary clang++ r547379 tidak ditemukan"
-    [[ -f "${clang20_src}/include/c++/v1/filesystem" ]] || die "header <filesystem> tidak ditemukan di clang-r547379"
+    local clang_src="${aosp_clang_dir}/${CLANG_REV}"
+    [[ -x "${clang_src}/bin/clang++" ]] || die "binary clang++ ${CLANG_REV} tidak ditemukan"
+    [[ -f "${clang_src}/include/c++/v1/filesystem" ]] || die "header <filesystem> tidak ditemukan di ${CLANG_REV}"
 
-    rm -rf "$clang20_dest"
-    mkdir -p "$clang20_dest"
-    cp -a "${clang20_src}/." "${clang20_dest}/"
+    rm -rf "$clang_dest"
+    mkdir -p "$clang_dest"
+    cp -a "${clang_src}/." "${clang_dest}/"
     rm -rf "$aosp_clang_dir"
   fi
 
-  [[ -f "${clang20_dest}/include/c++/v1/filesystem" ]] || die "header <filesystem> tidak ada di ${clang20_dest}"
+  [[ -f "${clang_dest}/include/c++/v1/filesystem" ]] || die "header <filesystem> tidak ada di ${clang_dest}"
 
   local d
   while IFS= read -r d; do
-    [[ -n "$d" && "$d" != "$clang20_dest" ]] || continue
-    echo "Redirecting ${d} -> clang-r547379 (Clang 20)"
+    [[ -n "$d" && "$d" != "$clang_dest" ]] || continue
+    echo "Redirecting ${d} -> ${CLANG_REV}"
     rm -rf "$d"
-    ln -sfn "clang-r547379" "$d"
+    ln -sfn "$CLANG_REV" "$d"
   done < <(find "$clang_parent" -maxdepth 1 -mindepth 1 -name 'clang-*' | sort -V || true)
 
-  ln -sfn "clang-r547379" "${clang_parent}/clang-r536225"
-  ln -sfn "clang-r547379" "${clang_parent}/clang-20"
+  ln -sfn "$CLANG_REV" "${clang_parent}/clang-r536225"
+  ln -sfn "$CLANG_REV" "${clang_parent}/clang-20"
 
-  export PATH="${clang20_dest}/bin:${PATH}"
+  export PATH="${clang_dest}/bin:${PATH}"
   export LLVM=1 CC="clang" CXX="clang++" HOSTCC="clang" HOSTCXX="clang++"
 
-  "${clang20_dest}/bin/clang++" --version | head -n2
+  "${clang_dest}/bin/clang++" --version | head -n2
 }
 
 # ---------------------------------------------------------------------------
