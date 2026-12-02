@@ -394,9 +394,6 @@ _ksu_stamp_version() {
 }
 
 _ksu_apply_more_managers() {
-  local mgr_patch="${PATCH_DIR}/ksun-add-more-managers-support.patch"
-  [[ -f "$mgr_patch" ]] || return 0
-
   log "Applying more managers support to KernelSU-Next"
 
   local ksu_kernel_dir=""
@@ -417,24 +414,30 @@ _ksu_apply_more_managers() {
   target_file="$(grep -rl 'KSU_NEXT_MANAGER_LIST' "$ksu_kernel_dir" 2>/dev/null | head -n1 || true)"
 
   if [[ -z "$target_file" ]]; then
-    warn "KSU_NEXT_MANAGER_LIST not found in ${ksu_kernel_dir} (upstream KernelSU-Next likely renamed or removed it); skipping"
+    warn "KSU_NEXT_MANAGER_LIST not found in ${ksu_kernel_dir}; skipping"
     return 0
   fi
 
-  local extra_managers="0x375:484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588,0x384:a9462b8b98ea1ca7901b0cbdcebfaa35f0aa95e51b01d66e6b6d2c81b97746d8,0x396:f415f4ed9435427e1fdf7f1fccd4dbc07b3d6b8751e4dbcec6f19671f427870b,0x381:52d52d8c8bfbe53dc2b6ff1c613184e2c03013e090fe8905d8e3d5dc2658c2e4,0x377:d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64,0x35c:947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef,0x385:2b8a1087ec94d19ed3c0aa468fb6dcc3e0af5ea0d683bd64da20051847184e8e,0x2cc:2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"
+  local mambosu_entry="${MAMBOSU_ENTRY:-0x110af1d:a9462b8b98ea1ca7901b0cbdcebfaa35f0aa95e51b01d66e6b6d2c81b97746d8}"
+  local extra_managers="0x375:484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588,0x384:a9462b8b98ea1ca7901b0cbdcebfaa35f0aa95e51b01d66e6b6d2c81b97746d8,0x396:f415f4ed9435427e1fdf7f1fccd4dbc07b3d6b8751e4dbcec6f19671f427870b,0x381:52d52d8c8bfbe53dc2b6ff1c613184e2c03013e090fe8905d8e3d5dc2658c2e4,0x377:d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64,0x35c:947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef,0x385:2b8a1087ec94d19ed3c0aa468fb6dcc3e0af5ea0d683bd64da20051847184e8e,0x2cc:2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458,${mambosu_entry}"
 
-  EXTRA_MANAGERS="$extra_managers" TARGET_FILE="$target_file" python3 - <<'PY'
+  MAMBOSU_ENTRY="$mambosu_entry" EXTRA_MANAGERS="$extra_managers" TARGET_FILE="$target_file" python3 - <<'PY'
 import os, re, sys
 
 path = os.environ["TARGET_FILE"]
+mambosu = os.environ["MAMBOSU_ENTRY"].strip()
 extra = os.environ["EXTRA_MANAGERS"]
+
+if not re.fullmatch(r"0x[0-9a-fA-F]+:[0-9a-fA-F]{64}", mambosu):
+    print(f"Invalid MAMBOSU_ENTRY format: {mambosu}", file=sys.stderr)
+    sys.exit(1)
 
 with open(path, "r", encoding="utf-8") as f:
     content = f.read()
 
 def append_entry(match):
     line = match.group(0)
-    to_add = [item for item in extra.split(",") if item and item not in line]
+    to_add = [item.strip() for item in extra.split(",") if item.strip() and item.strip() not in line]
     if not to_add:
         return line
     return line.rstrip() + "," + ",".join(to_add)
@@ -962,6 +965,7 @@ main() {
   apply_kernel_fixes
   setup_kernelsu
   setup_susfs
+  _ksu_apply_more_managers
   setup_bbg
   setup_networking
   setup_droidspaces
