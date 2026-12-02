@@ -339,18 +339,53 @@ _ksu_apply_more_managers() {
   local mgr_patch="${PATCH_DIR}/ksun-add-more-managers-support.patch"
   [[ -f "$mgr_patch" ]] || return 0
 
-  log "Applying more managers support patch to KernelSU-Next"
-  if [[ -d "${KERNEL_DIR}/KernelSU-Next" ]] && git -C "${KERNEL_DIR}/KernelSU-Next" apply --check "$mgr_patch" 2>/dev/null; then
-    git -C "${KERNEL_DIR}/KernelSU-Next" apply --forward "$mgr_patch"
-  elif [[ -d "${KERNEL_DIR}/KernelSU-Next" ]] && patch -d "${KERNEL_DIR}/KernelSU-Next" -p1 --forward --dry-run < "$mgr_patch" >/dev/null 2>&1; then
-    patch -d "${KERNEL_DIR}/KernelSU-Next" -p1 --forward < "$mgr_patch"
-  elif git -C "${KERNEL_DIR}/common" apply --check "$mgr_patch" 2>/dev/null; then
-    git -C "${KERNEL_DIR}/common" apply --forward "$mgr_patch"
-  elif patch -d "${KERNEL_DIR}/common" -p1 --forward --dry-run < "$mgr_patch" >/dev/null 2>&1; then
-    patch -d "${KERNEL_DIR}/common" -p1 --forward < "$mgr_patch"
-  else
-    die "failed to apply ${mgr_patch}"
-  fi
+  log "Applying more managers support to KernelSU-Next"
+
+  local kbuild_file=""
+  local candidate
+  for candidate in \
+    "${KERNEL_DIR}/KernelSU-Next/kernel/Kbuild" \
+    "${KERNEL_DIR}/common/drivers/kernelsu/kernel/Kbuild" \
+    "${KERNEL_DIR}/common/drivers/kernelsu/Kbuild"; do
+    if [[ -f "$candidate" ]]; then
+      kbuild_file="$candidate"
+      break
+    fi
+  done
+
+  [[ -n "$kbuild_file" ]] || die "Kbuild for KernelSU-Next not found"
+
+  local extra_managers="0x375:484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588,0x384:a9462b8b98ea1ca7901b0cbdcebfaa35f0aa95e51b01d66e6b6d2c81b97746d8,0x396:f415f4ed9435427e1fdf7f1fccd4dbc07b3d6b8751e4dbcec6f19671f427870b,0x381:52d52d8c8bfbe53dc2b6ff1c613184e2c03013e090fe8905d8e3d5dc2658c2e4,0x377:d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64,0x35c:947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef,0x385:2b8a1087ec94d19ed3c0aa468fb6dcc3e0af5ea0d683bd64da20051847184e8e,0x2cc:2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"
+
+  EXTRA_MANAGERS="$extra_managers" KBUILD_FILE="$kbuild_file" python3 - <<'PY'
+import os, re, sys
+
+path = os.environ["KBUILD_FILE"]
+extra = os.environ["EXTRA_MANAGERS"]
+
+with open(path, "r", encoding="utf-8") as f:
+    content = f.read()
+
+def append_entry(match):
+    line = match.group(0)
+    to_add = [item for item in extra.split(",") if item and item not in line]
+    if not to_add:
+        return line
+    return line.rstrip() + "," + ",".join(to_add)
+
+new_content, count = re.subn(
+    r"^KSU_NEXT_MANAGER_LIST\s*:=\s*.+$",
+    append_entry,
+    content,
+    flags=re.M,
+)
+
+if count == 0:
+    sys.exit(f"KSU_NEXT_MANAGER_LIST not found in {path}")
+
+with open(path, "w", encoding="utf-8") as f:
+    f.write(new_content)
+PY
 }
 
 _ksu_fix_selinux_hide_linkage() {
@@ -580,7 +615,6 @@ setup_ntsync() {
 
 setup_susfs() {
   (( SUSFS )) || return 0
-  [[ "$TARGET" == "6.12" || "$TARGET" == "6.12-susfs" ]] || die "--susfs hanya didukung untuk --target 6.12 (patch gki-android16-6.12)"
 
   local sdir="${PATCH_DIR}/susfs"
   [[ -f "${sdir}/apply-susfs.sh" ]] || die "${sdir}/apply-susfs.sh tidak ditemukan"
