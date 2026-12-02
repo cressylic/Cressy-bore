@@ -247,6 +247,7 @@ download_kernel() {
 _patch_kleaf_clang_version() {
   local clang_parent="${KERNEL_DIR}/prebuilts/clang/host/linux-x86"
   local clang_dest="${clang_parent}/${CLANG_REV}"
+  local rev_num="${CLANG_REV#clang-}"
 
   [[ -d "${KERNEL_DIR}/build/kernel/kleaf" ]] || return 0
 
@@ -265,31 +266,44 @@ _patch_kleaf_clang_version() {
     fi
   fi
 
-  local f
-  while IFS= read -r f; do
-    sed -i -E "s/clang-r[0-9]+/${CLANG_REV}/g" "$f"
-  done < <(grep -rlE 'clang-r[0-9]+' "${KERNEL_DIR}/build/kernel/kleaf" "${KERNEL_DIR}/common/build.config"* 2>/dev/null || true)
+  python3 - "${KERNEL_DIR}" "$CLANG_REV" "$rev_num" "$clang_ver" "$clang_major" <<'PY'
+import glob, os, re, sys
 
-  local ver_file
-  while IFS= read -r ver_file; do
-    if [[ -n "$clang_major" ]] && ! grep -q "\"${clang_major}\"" "$ver_file"; then
-      python3 - "$ver_file" "$CLANG_REV" "$clang_major" "$clang_ver" <<'PY'
-import re, sys
+kdir, clang_rev, rev_num, clang_ver, clang_major = sys.argv[1:6]
 
-path, rev, major, full_ver = sys.argv[1:5]
-with open(path, "r", encoding="utf-8") as f:
-    text = f.read()
+targets = (
+    glob.glob(os.path.join(kdir, "build/kernel/kleaf/**/*.bzl"), recursive=True)
+    + glob.glob(os.path.join(kdir, "prebuilts/clang/host/linux-x86/*.bzl"))
+    + glob.glob(os.path.join(kdir, "prebuilts/clang/host/linux-x86/BUILD.bazel"))
+    + glob.glob(os.path.join(kdir, "common/build.config*"))
+)
 
-m = re.search(r'("clang-r[0-9]+"\s*:\s*"[^"]+"\s*,?)', text)
-if m and f'"{rev}"' not in text:
-    entry = f'"{rev}": "{full_ver or major}",\n    '
-    text = text[:m.start()] + entry + text[m.start():]
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
-    print(f"Registered {rev} -> {full_ver or major} in {path}")
+for path in targets:
+    if not os.path.isfile(path):
+        continue
+    with open(path, "r", encoding="utf-8") as f:
+        orig = f.read()
+    t = orig
+
+    m_dict = re.search(r'("r[0-9]{5,}"\s*:\s*"[^"]+"\s*,?)', t)
+    if m_dict and f'"{rev_num}"' not in t:
+        entry = f'"{rev_num}": "{clang_ver or clang_major}",\n    '
+        t = t[:m_dict.start()] + entry + t[m_dict.start():]
+
+    m_list = re.search(r'("r[0-9]{5,}"\s*,)', t)
+    if m_list and f'"{rev_num}"' not in t and not m_dict:
+        entry = f'"{rev_num}",\n    '
+        t = t[:m_list.start()] + entry + t[m_list.start():]
+
+    t = re.sub(r'clang-r[0-9]{5,}', clang_rev, t)
+    t = re.sub(r'(CLANG_VERSION\s*=\s*["\']?)r[0-9]{5,}(["\']?)', rf'\g<1>{rev_num}\g<2>', t)
+    t = re.sub(r'(DEFAULT_CLANG_VERSION\s*=\s*["\']?)r[0-9]{5,}(["\']?)', rf'\g<1>{rev_num}\g<2>', t)
+
+    if t != orig:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(t)
+        print(f"Patched Kleaf clang ref in {os.path.relpath(path, kdir)}")
 PY
-    fi
-  done < <(grep -rlE 'clang-r[0-9]+' "${KERNEL_DIR}/build/kernel/kleaf" 2>/dev/null || true)
 }
 
 setup_aosp_clang20() {
@@ -894,14 +908,17 @@ _run_legacy_build() {
 }
 
 _run_bazel_build() {
+  local clang_flag="--//prebuilts/clang/host/linux-x86:clang_version=${CLANG_REV#clang-}"
   tools/bazel build \
     --config=fast \
     --config=stamp \
+    "$clang_flag" \
     --disk_cache="${HOME}/.cache/bazel" \
     //common:kernel_aarch64/Image \
   || tools/bazel build \
     --config=fast \
     --config=stamp \
+    "$clang_flag" \
     --disk_cache="${HOME}/.cache/bazel" \
     //common:kernel_aarch64/Image
 }
@@ -939,6 +956,10 @@ build_variant() {
     (cd "$AK3_DIR" && patch -p1 < bypass.patch)
   else
     cp "$image_out" "${AK3_DIR}/Image"
+    local built_banner
+    built_banner="$(strings "${AK3_DIR}/Image" | grep -m1 'Linux version' || true)"
+    echo "Built banner: ${built_banner}"
+    [[ "$built_banner" == *"${CLANG_REV#clang-}"* ]] || die "Clang tidak berubah! Banner: ${built_banner}"
   fi
 }
 
