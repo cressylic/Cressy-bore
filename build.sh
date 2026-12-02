@@ -303,11 +303,17 @@ PY
     fi
   fi
 
-  python3 - "$clang_parent" "$CLANG_REV" "$res_ver" <<'PY'
+  python3 - "${KERNEL_DIR}" "$clang_parent" "$CLANG_REV" "$res_ver" <<'PY'
 import glob, os, re, sys
 
-clang_parent, clang_rev, res_ver = sys.argv[1:4]
-for bzl in [os.path.join(clang_parent, "BUILD.bazel"), os.path.join(clang_parent, clang_rev, "BUILD.bazel")] + glob.glob(os.path.join(clang_parent, "*.bzl")):
+kdir, clang_parent, clang_rev, res_ver = sys.argv[1:5]
+targets = (
+    [os.path.join(clang_parent, "BUILD.bazel"), os.path.join(clang_parent, clang_rev, "BUILD.bazel")]
+    + glob.glob(os.path.join(clang_parent, "*.bzl"))
+    + glob.glob(os.path.join(kdir, "build/kernel/kleaf/**/*.bzl"), recursive=True)
+    + glob.glob(os.path.join(kdir, "build/kernel/kleaf/**/BUILD.bazel"), recursive=True)
+)
+for bzl in targets:
     if not os.path.isfile(bzl):
         continue
     with open(bzl, "r", encoding="utf-8") as f:
@@ -315,13 +321,21 @@ for bzl in [os.path.join(clang_parent, "BUILD.bazel"), os.path.join(clang_parent
     t = orig
     if res_ver:
         t = re.sub(r'(lib/clang/)[0-9]+(?:\.[0-9]+)*', rf'\g<1>{res_ver}', t)
-    if 'include/c++/v1' not in t and 'include/**' not in t and 'glob([' in t:
+        t = re.sub(r'("clang_version"\s*:\s*")[0-9]+(?:\.[0-9]+)*(")', rf'\g<1>{res_ver}\g<2>', t)
+        t = re.sub(r'(CLANG_VERSION\s*=\s*")[0-9]+(?:\.[0-9]+)*(")', rf'\g<1>{res_ver}\g<2>', t)
+    if bzl.startswith(clang_parent) and 'include/c++/v1' not in t and 'include/**' not in t and 'glob([' in t:
         t = t.replace('glob([', 'glob(["include/**", ', 1)
     if t != orig:
         with open(bzl, "w", encoding="utf-8") as f:
             f.write(t)
-        print(f"Patched include paths in {bzl}")
+        print(f"Patched clang resource version in {os.path.relpath(bzl, kdir)}")
 PY
+
+  if [[ -n "$res_ver" && -f "${KERNEL_DIR}/common/rust/Makefile" ]]; then
+    if ! grep -q "lib/clang/${res_ver}/include" "${KERNEL_DIR}/common/rust/Makefile"; then
+      sed -i "s|BINDGEN_EXTRA_CLANG_ARGS|BINDGEN_EXTRA_CLANG_ARGS += -isystem \$(objtree)/../prebuilts/clang/host/linux-x86/${CLANG_REV}/lib/clang/${res_ver}/include\nBINDGEN_EXTRA_CLANG_ARGS|" "${KERNEL_DIR}/common/rust/Makefile"
+    fi
+  fi
 
   echo "=== Verifikasi versi Clang di Kleaf ==="
   grep -rnE "CLANG_VERSION|r614150|r536225" \
