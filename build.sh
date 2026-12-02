@@ -932,18 +932,27 @@ _run_legacy_build() {
 }
 
 _run_bazel_build() {
-  local cxx_inc="prebuilts/clang/host/linux-x86/${CLANG_REV}/include/c++/v1"
-  local arch_inc="prebuilts/clang/host/linux-x86/${CLANG_REV}/include/x86_64-unknown-linux-gnu/c++/v1"
+  local clang_rel="prebuilts/clang/host/linux-x86/${CLANG_REV}"
+  local cxx_inc="${clang_rel}/include/c++/v1"
   local extra_cxx_flags=(
+    "--host_cxxopt=-D_LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE"
+    "--cxxopt=-D_LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE"
+  )
+
+  local cfg_site cfg_dir
+  while IFS= read -r cfg_site; do
+    cfg_dir="${cfg_site#"${KERNEL_DIR}"/}"
+    cfg_dir="$(dirname "$cfg_dir")"
+    extra_cxx_flags+=(
+      "--host_cxxopt=-isystem" "--host_cxxopt=${cfg_dir}"
+      "--cxxopt=-isystem" "--cxxopt=${cfg_dir}"
+    )
+  done < <(find "${KERNEL_DIR}/${clang_rel}/include" -name '__config_site' 2>/dev/null || true)
+
+  extra_cxx_flags+=(
     "--host_cxxopt=-isystem" "--host_cxxopt=${cxx_inc}"
     "--cxxopt=-isystem" "--cxxopt=${cxx_inc}"
   )
-  if [[ -d "${KERNEL_DIR}/${arch_inc}" ]]; then
-    extra_cxx_flags+=(
-      "--host_cxxopt=-isystem" "--host_cxxopt=${arch_inc}"
-      "--cxxopt=-isystem" "--cxxopt=${arch_inc}"
-    )
-  fi
 
   tools/bazel build \
     --config=fast \
