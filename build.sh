@@ -18,6 +18,7 @@ readonly KERNEL_VERSION="6.12"
 readonly MANIFEST_SUBLEVEL="38"
 readonly OS_PATCH_LEVEL="2025-09"
 readonly VERSION="${ANDROID_VERSION}-${KERNEL_VERSION}"
+readonly CLANG_REV="clang-r596125"
 
 readonly WORKSPACE="$(pwd)"
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -240,16 +241,102 @@ download_kernel() {
 }
 
 # ---------------------------------------------------------------------------
-# Stage: Clang 22 (clang-r596125) only
+# Stage: Clang 22 (clang-r596125) + Kleaf toolchain declaration
 # ---------------------------------------------------------------------------
 
+_patch_kleaf_clang_version() {
+  local clang_parent="${KERNEL_DIR}/prebuilts/clang/host/linux-x86"
+  local clang_dest="${clang_parent}/${CLANG_REV}"
+  local rev_num="${CLANG_REV#clang-}"
+
+  [[ -d "${KERNEL_DIR}/build/kernel/kleaf" ]] || return 0
+
+  python3 - "${KERNEL_DIR}" "$CLANG_REV" "$rev_num" <<'PY'
+import glob, os, re, sys
+
+kdir, clang_rev, rev_num = sys.argv[1:4]
+clang_dir = os.path.join(kdir, "prebuilts/clang/host/linux-x86")
+
+old_revs = set()
+for p in glob.glob(os.path.join(clang_dir, "*")):
+    b = os.path.basename(p)
+    if re.fullmatch(r"clang-r[0-9]{5,}", b) and b != clang_rev:
+        old_revs.add(b.replace("clang-", ""))
+
+files = (
+    glob.glob(os.path.join(clang_dir, "*.bzl"))
+    + glob.glob(os.path.join(clang_dir, "BUILD.bazel"))
+    + glob.glob(os.path.join(kdir, "build/kernel/kleaf/**/*.bzl"), recursive=True)
+    + glob.glob(os.path.join(kdir, "build/kernel/kleaf/**/BUILD.bazel"), recursive=True)
+    + glob.glob(os.path.join(kdir, "common/build.config*"))
+)
+
+for path in files:
+    if not os.path.isfile(path):
+        continue
+    with open(path, "r", encoding="utf-8") as f:
+        orig = f.read()
+    t = orig
+    for old_r in old_revs:
+        t = t.replace(f"clang-{old_r}", clang_rev)
+        t = re.sub(rf'(?<![0-9a-zA-Z_]){re.escape(old_r)}(?![0-9a-zA-Z_])', rev_num, t)
+    if t != orig:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(t)
+        print(f"Replaced clang rev -> {rev_num} in {os.path.relpath(path, kdir)}")
+PY
+
+  local res_ver
+  res_ver="$(basename "$(find "${clang_dest}/lib/clang" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n1)" 2>/dev/null || true)"
+  echo "Detected ${CLANG_REV} resource dir version: ${res_ver:-unknown}"
+
+  local template_build
+  template_build="$(find "$clang_parent" -maxdepth 2 -mindepth 2 -name 'BUILD.bazel' ! -path "${clang_dest}/*" | head -n1 || true)"
+  if [[ -n "$template_build" ]]; then
+    cp "$template_build" "${clang_dest}/BUILD.bazel"
+    sed -i -E "s/clang-r[0-9]{5,}/${CLANG_REV}/g" "${clang_dest}/BUILD.bazel"
+    sed -i -E "s/r[0-9]{5,}/${rev_num}/g" "${clang_dest}/BUILD.bazel"
+    if [[ -n "$res_ver" ]]; then
+      sed -i -E "s|(lib/clang/)[0-9]+(\\.[0-9]+)*|\\1${res_ver}|g" "${clang_dest}/BUILD.bazel"
+    fi
+  fi
+
+  python3 - "${KERNEL_DIR}" "$clang_parent" "$CLANG_REV" "$res_ver" <<'PY'
+import glob, os, re, sys
+
+kdir, clang_parent, clang_rev, res_ver = sys.argv[1:5]
+targets = (
+    [os.path.join(clang_parent, "BUILD.bazel"), os.path.join(clang_parent, clang_rev, "BUILD.bazel")]
+    + glob.glob(os.path.join(clang_parent, "*.bzl"))
+    + glob.glob(os.path.join(kdir, "build/kernel/kleaf/**/*.bzl"), recursive=True)
+    + glob.glob(os.path.join(kdir, "build/kernel/kleaf/**/BUILD.bazel"), recursive=True)
+)
+for bzl in targets:
+    if not os.path.isfile(bzl):
+        continue
+    with open(bzl, "r", encoding="utf-8") as f:
+        orig = f.read()
+    t = orig
+    if res_ver:
+        t = re.sub(r'(lib/clang/)[0-9]+(?:\.[0-9]+)*', rf'\g<1>{res_ver}', t)
+        t = re.sub(r'("clang_version"\s*:\s*")[0-9]+(?:\.[0-9]+)*(")', rf'\g<1>{res_ver}\g<2>', t)
+        t = re.sub(r'(CLANG_VERSION\s*=\s*")[0-9]+(?:\.[0-9]+)*(")', rf'\g<1>{res_ver}\g<2>', t)
+    if bzl.startswith(clang_parent) and 'include/c++/v1' not in t and 'include/**' not in t and 'glob([' in t:
+        t = t.replace('glob([', 'glob(["include/**", ', 1)
+    if t != orig:
+        with open(bzl, "w", encoding="utf-8") as f:
+            f.write(t)
+        print(f"Patched clang resource version in {os.path.relpath(bzl, kdir)}")
+PY
+}
+
 setup_aosp_clang22() {
-  log "Setting up Clang 22 only (clang-r596125)"
+  log "Setting up Clang 22 only (${CLANG_REV})"
 
   local clang_parent="${KERNEL_DIR}/prebuilts/clang/host/linux-x86"
   mkdir -p "$clang_parent"
 
-  local clang22_dest="${clang_parent}/clang-r596125"
+  local clang22_dest="${clang_parent}/${CLANG_REV}"
   local aosp_clang_dir="${WORKSPACE}/aosp-clang22"
 
   if [[ ! -f "${clang22_dest}/include/c++/v1/filesystem" || ! -x "${clang22_dest}/bin/clang++" ]]; then
@@ -260,12 +347,12 @@ setup_aosp_clang22() {
       "$aosp_clang_dir" \
       || die "gagal clone AOSP prebuilts clang"
 
-    git -C "$aosp_clang_dir" sparse-checkout set --cone clang-r596125 \
-      || die "gagal checkout clang-r596125"
+    git -C "$aosp_clang_dir" sparse-checkout set --cone "$CLANG_REV" \
+      || die "gagal checkout ${CLANG_REV}"
 
-    local clang22_src="${aosp_clang_dir}/clang-r596125"
-    [[ -x "${clang22_src}/bin/clang++" ]] || die "binary clang++ r596125 tidak ditemukan"
-    [[ -f "${clang22_src}/include/c++/v1/filesystem" ]] || die "header <filesystem> tidak ditemukan di clang-r596125"
+    local clang22_src="${aosp_clang_dir}/${CLANG_REV}"
+    [[ -x "${clang22_src}/bin/clang++" ]] || die "binary clang++ ${CLANG_REV} tidak ditemukan"
+    [[ -f "${clang22_src}/include/c++/v1/filesystem" ]] || die "header <filesystem> tidak ditemukan di ${CLANG_REV}"
 
     rm -rf "$clang22_dest"
     mkdir -p "$clang22_dest"
@@ -275,16 +362,7 @@ setup_aosp_clang22() {
 
   [[ -f "${clang22_dest}/include/c++/v1/filesystem" ]] || die "header <filesystem> tidak ada di ${clang22_dest}"
 
-  local d
-  while IFS= read -r d; do
-    [[ -n "$d" && "$d" != "$clang22_dest" ]] || continue
-    echo "Redirecting ${d} -> clang-r596125 (Clang 22)"
-    rm -rf "$d"
-    ln -sfn "clang-r596125" "$d"
-  done < <(find "$clang_parent" -maxdepth 1 -mindepth 1 -name 'clang-*' | sort -V || true)
-
-  ln -sfn "clang-r596125" "${clang_parent}/clang-r536225"
-  ln -sfn "clang-r596125" "${clang_parent}/clang-22"
+  _patch_kleaf_clang_version
 
   export PATH="${clang22_dest}/bin:${PATH}"
   export LLVM=1 CC="clang" CXX="clang++" HOSTCC="clang" HOSTCXX="clang++"
@@ -345,6 +423,10 @@ extract_sublevel_and_name() {
 apply_kernel_fixes() {
   log "Applying kernel fixes"
   cd "${KERNEL_DIR}/common"
+
+  if [[ -f "kernel/trace/trace_probe.c" ]]; then
+    sed -i 's/const struct btf_param \*params;/const struct btf_param *params = NULL;/' "kernel/trace/trace_probe.c"
+  fi
 
   local glibc_version
   glibc_version="$(ldd --version 2>/dev/null | head -n1 | awk '{print $NF}')"
@@ -752,8 +834,28 @@ CONFIG_UPROBES=y
 CONFIG_UPROBE_EVENTS=y
 CONFIG_FUSE_BPF=y
 CONFIG_DEBUG_INFO_BTF=y
+CONFIG_RUST=n
+CONFIG_WERROR=n
+CONFIG_LRU_GEN=y
+CONFIG_LRU_GEN_ENABLED=y
+CONFIG_LRU_GEN_STATS=n
+CONFIG_HZ_250=n
+CONFIG_HZ_300=y
+CONFIG_HZ=300
+CONFIG_CRYPTO_LZ4=y
+CONFIG_ZRAM_DEF_COMP_LZ4=y
+CONFIG_LTO_NONE=n
+CONFIG_LTO_CLANG_THIN=n
+CONFIG_LTO_CLANG_FULL=y
+CONFIG_UBSAN_TRAP=n
+CONFIG_SCHED_DEBUG=n
+CONFIG_SCHEDSTATS=n
+CONFIG_SLUB_DEBUG=n
 EOF
 )"
+
+  cd "${KERNEL_DIR}/common"
+  sed -i '/rust_binder/d' modules.bzl BUILD.bazel android/* 2>/dev/null || true
 }
 
 setup_performance() {
@@ -799,6 +901,10 @@ remove_protected_exports() {
 
   if grep -q 'protected_module_names_list' common/BUILD.bazel; then
     perl -pi -e 's/^\s*protected_module_names_list\s*=\s*":gki_(?:aarch64|x86_64)_protected_module_names",\s*$//;' common/BUILD.bazel
+  fi
+
+  if grep -q 'kmi_symbol_list_strict_mode' common/BUILD.bazel; then
+    sed -i 's/kmi_symbol_list_strict_mode = True/kmi_symbol_list_strict_mode = False/g' common/BUILD.bazel
   fi
 }
 
@@ -847,21 +953,49 @@ _run_legacy_build() {
   SKIP_EXT_MODULES=1 \
   SKIP_CP_KERNEL_HDR=1 \
   OUT_DIR="$OUT_DIR" \
-  LTO=thin \
+  LTO=full \
   BUILD_CONFIG=common/build.config.gki.aarch64 \
   build/build.sh -j"$(nproc)" \
   CC="ccache clang" CXX="ccache clang++" HOSTCC="ccache clang" HOSTCXX="ccache clang++"
 }
 
 _run_bazel_build() {
+  local clang_rel="prebuilts/clang/host/linux-x86/${CLANG_REV}"
+  local cxx_inc="${clang_rel}/include/c++/v1"
+  local extra_cxx_flags=(
+    "--host_cxxopt=-D_LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE"
+    "--cxxopt=-D_LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE"
+  )
+
+  local cfg_site cfg_dir
+  while IFS= read -r cfg_site; do
+    cfg_dir="${cfg_site#"${KERNEL_DIR}"/}"
+    cfg_dir="$(dirname "$cfg_dir")"
+    extra_cxx_flags+=(
+      "--host_cxxopt=-isystem" "--host_cxxopt=${cfg_dir}"
+      "--cxxopt=-isystem" "--cxxopt=${cfg_dir}"
+    )
+  done < <(find "${KERNEL_DIR}/${clang_rel}/include" -name '__config_site' 2>/dev/null || true)
+
+  extra_cxx_flags+=(
+    "--host_cxxopt=-isystem" "--host_cxxopt=${cxx_inc}"
+    "--cxxopt=-isystem" "--cxxopt=${cxx_inc}"
+  )
+
   tools/bazel build \
-    --config=fast \
+    --verbose_failures \
+    --lto=full \
     --config=stamp \
+    --nokmi_symbol_list_strict_mode \
+    "${extra_cxx_flags[@]}" \
     --disk_cache="${HOME}/.cache/bazel" \
     //common:kernel_aarch64/Image \
   || tools/bazel build \
-    --config=fast \
+    --verbose_failures \
+    --lto=full \
     --config=stamp \
+    --nokmi_symbol_list_strict_mode \
+    "${extra_cxx_flags[@]}" \
     --disk_cache="${HOME}/.cache/bazel" \
     //common:kernel_aarch64/Image
 }
@@ -899,6 +1033,10 @@ build_variant() {
     (cd "$AK3_DIR" && patch -p1 < bypass.patch)
   else
     cp "$image_out" "${AK3_DIR}/Image"
+    local built_banner
+    built_banner="$(strings "${AK3_DIR}/Image" | grep -m1 'Linux version' || true)"
+    echo "Built banner: ${built_banner}"
+    [[ "$built_banner" == *"${CLANG_REV#clang-}"* ]] || die "Clang tidak berubah! Banner: ${built_banner}"
   fi
 }
 
