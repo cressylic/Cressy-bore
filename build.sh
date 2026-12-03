@@ -167,6 +167,15 @@ setup_build_environment() {
 
   sudo apt-get update -qq
   sudo apt-get install -y -qq dwarves libelf-dev
+
+  if [[ $(swapon --show | wc -l) -le 1 ]]; then
+    log "Adding 10GB swapfile"
+    sudo fallocate -l 10G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=10240
+    sudo chmod 600 /swapfile
+    sudo mkswap /swapfile
+    sudo swapon /swapfile
+    free -h
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -876,8 +885,8 @@ CONFIG_HZ=300
 CONFIG_CRYPTO_LZ4=y
 CONFIG_ZRAM_DEF_COMP_LZ4=y
 CONFIG_LTO_NONE=n
-CONFIG_LTO_CLANG_THIN=n
-CONFIG_LTO_CLANG_FULL=y
+CONFIG_LTO_CLANG_THIN=y
+CONFIG_LTO_CLANG_FULL=n
 CONFIG_UBSAN_TRAP=n
 CONFIG_SCHED_DEBUG=n
 CONFIG_SCHEDSTATS=n
@@ -984,7 +993,7 @@ _run_legacy_build() {
   SKIP_EXT_MODULES=1 \
   SKIP_CP_KERNEL_HDR=1 \
   OUT_DIR="$OUT_DIR" \
-  LTO=full \
+  LTO=thin \
   BUILD_CONFIG=common/build.config.gki.aarch64 \
   build/build.sh -j"$(nproc)" \
   CC="ccache clang" CXX="ccache clang++" HOSTCC="ccache clang" HOSTCXX="ccache clang++"
@@ -1011,17 +1020,13 @@ _run_bazel_build() {
     "--cxxopt=-isystem" "--cxxopt=${cxx_inc}"
   )
 
-  tools/bazel build \
+  tools/bazel \
+    --host_jvm_args=-Xmx3g \
+    build \
     --verbose_failures \
-    --lto=full \
-    --config=stamp \
-    --nokmi_symbol_list_strict_mode \
-    "${extra_cxx_flags[@]}" \
-    --disk_cache="${HOME}/.cache/bazel" \
-    //common:kernel_aarch64/Image \
-  || tools/bazel build \
-    --verbose_failures \
-    --lto=full \
+    --lto=thin \
+    --local_ram_resources=11264 \
+    --local_cpu_resources=4 \
     --config=stamp \
     --nokmi_symbol_list_strict_mode \
     "${extra_cxx_flags[@]}" \
