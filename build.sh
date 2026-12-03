@@ -846,6 +846,9 @@ CONFIG_RUST=n
 CONFIG_WERROR=n
 EOF
 )"
+
+  cd "${KERNEL_DIR}/common"
+  sed -i '/rust.*\.ko/d' modules.bzl BUILD.bazel 2>/dev/null || true
 }
 
 setup_performance() {
