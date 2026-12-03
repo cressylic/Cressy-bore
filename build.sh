@@ -29,6 +29,89 @@ readonly AK3_DIR="${WORKSPACE}/AnyKernel"
 readonly BOT_NAME="cressylic-bot"
 readonly BOT_EMAIL="cressylic-bot@users.noreply.github.com"
 
+readonly FULL_LOG="/tmp/full-build.log"
+readonly ERROR_TXT="${WORKSPACE}/out/build-errors.txt"
+readonly ERROR_TXT_TMP="/tmp/build-errors.txt"
+
+# ---------------------------------------------------------------------------
+# Auto capture log & extract errors on failure
+# ---------------------------------------------------------------------------
+
+mkdir -p "${WORKSPACE}/out"
+: > "$FULL_LOG"
+exec 3>&1 4>&2
+exec > >(tee -a "$FULL_LOG") 2>&1
+
+extract_errors_on_exit() {
+  local exit_code=$?
+  set +e
+  exec 1>&3 2>&4
+  sleep 1
+
+  if (( exit_code == 0 )); then
+    rm -f "$ERROR_TXT" "$ERROR_TXT_TMP"
+    return 0
+  fi
+
+  mkdir -p "${WORKSPACE}/out"
+  python3 - "$FULL_LOG" "$ERROR_TXT" "$exit_code" << 'PY'
+import re, sys
+
+log_path, out_path, exit_code = sys.argv[1], sys.argv[2], sys.argv[3]
+ansi_re = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
+
+with open(log_path, 'r', encoding='utf-8', errors='replace') as f:
+    raw_lines = [ansi_re.sub('', line.rstrip('\r\n')) for line in f]
+
+patterns = re.compile(
+    r'(\[fail\] build\.sh exited|'
+    r'(^|[\s:])(fatal )?error:|'
+    r'undefined reference to|'
+    r'ld\.lld: error:|'
+    r'FAILED:|'
+    r'Hunk #\d+ FAILED|'
+    r"can't find file to patch|"
+    r'No such file or directory|'
+    r'^ERROR: )',
+    re.IGNORECASE
+)
+
+blocks = []
+seen = set()
+for i, line in enumerate(raw_lines):
+    if patterns.search(line):
+        if '0 errors generated' in line:
+            continue
+        if 'warning:' in line.lower() and 'error:' not in line.lower():
+            continue
+        start = max(0, i - 3)
+        end = min(len(raw_lines), i + 6)
+        chunk = '\n'.join(raw_lines[start:end])
+        if chunk not in seen:
+            seen.add(chunk)
+            blocks.append(f"--- [Log baris ~{i+1}] ---\n{chunk}")
+
+with open(out_path, 'w', encoding='utf-8') as out:
+    out.write(f"=== AUTO ERROR REPORT (exit code: {exit_code}) ===\n")
+    out.write(f"Total blok error terdeteksi: {len(blocks)}\n\n")
+    if blocks:
+        out.write('\n\n'.join(blocks) + '\n')
+    else:
+        out.write("=== 40 BARIS TERAKHIR LOG ===\n")
+        out.write('\n'.join(raw_lines[-40:]) + '\n')
+
+print(f"\n==================== RINGKASAN ERROR ({out_path}) ====================")
+with open(out_path, 'r', encoding='utf-8') as out:
+    lines = out.readlines()
+print(''.join(lines[:100]))
+if len(lines) > 100:
+    print(f"... ({len(lines) - 100} baris lainnya tersimpan di {out_path}) ...")
+print("==========================================================================")
+PY
+  cp -f "$ERROR_TXT" "$ERROR_TXT_TMP" 2>/dev/null || true
+}
+trap 'extract_errors_on_exit' EXIT
+
 # ---------------------------------------------------------------------------
 # CLI parsing
 # ---------------------------------------------------------------------------
