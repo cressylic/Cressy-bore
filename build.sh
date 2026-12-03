@@ -2,8 +2,9 @@
 #
 # Kernel build script
 # Builds a GKI 6.12 kernel (android16) with KernelSU-Next, Baseband Guard,
-# DroidSpaces, NTSync, BORE Scheduler, Full LTO, MGLRU, 300Hz, -O3,
-# and assorted performance patches, then packages AnyKernel3.
+# DroidSpaces, NTSync, BORE Scheduler, ThinLTO, MGLRU, 300Hz, -O3,
+# GSI/AOSP compatibility configs, and assorted performance patches,
+# then packages AnyKernel3.
 #
 # Usage: ./build.sh --target <6.12|6.12-susfs> [options]
 
@@ -169,7 +170,7 @@ setup_build_environment() {
   sudo apt-get install -y -qq dwarves libelf-dev
 
   if [[ $(swapon --show | wc -l) -le 1 ]]; then
-    log "Adding 10GB swapfile for Full LTO"
+    log "Adding 10GB swapfile for kernel build"
     sudo fallocate -l 10G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=10240
     sudo chmod 600 /swapfile
     sudo mkswap /swapfile
@@ -535,6 +536,17 @@ setup_kernelsu() {
   fi
 
   (cd KernelSU-Next/kernel && _ksu_stamp_version)
+  for kbuild_candidate in \
+    "${KERNEL_DIR}/common/drivers/kernelsu/Kbuild" \
+    "${KERNEL_DIR}/KernelSU-Next/kernel/Kbuild"; do
+    if [[ -f "$kbuild_candidate" ]]; then
+      sed -i '/KSU_GIT_VERSION not defined/d; /KSU_VERSION_TAG not defined/d' "$kbuild_candidate"
+      if ! grep -q '^KSU_GIT_VERSION :=' "$kbuild_candidate"; then
+        sed -i "1i KSU_GIT_VERSION := ${KSU_VERSION:-33771}\nKSU_VERSION_TAG := ${KSU_GIT_TAG:-v3.4.2}\nccflags-y += -DKSU_VERSION=${KSU_VERSION:-33771} -DKSU_VERSION_TAG=\\\"${KSU_GIT_TAG:-v3.4.2}\\\"" "$kbuild_candidate"
+      fi
+    fi
+  done
+
   _ksu_apply_more_managers
 
   if (( SUSFS )); then
@@ -780,7 +792,7 @@ apply_unicode_fix() {
 }
 
 setup_misc_and_btf() {
-  log "Setting up maximal performance configs (ThinLTO, MGLRU, 300Hz, -O3, Kyber, ZRAM LZ4)"
+  log "Setting up maximal performance configs (ThinLTO, MGLRU, 300Hz, -O3, Kyber, ZRAM LZ4, GSI/AOSP)"
   apply_kconfig "$(cat <<'EOF'
 CONFIG_OVERLAY_FS=y
 CONFIG_TMPFS_XATTR=y
@@ -818,11 +830,66 @@ CONFIG_SCHED_DEBUG=n
 CONFIG_SCHEDSTATS=n
 CONFIG_SLUB_DEBUG=n
 CONFIG_DEBUG_PREEMPT=n
+CONFIG_IKCONFIG=y
+CONFIG_IKCONFIG_PROC=y
+CONFIG_SECURITY_SELINUX=y
+CONFIG_SECURITY_SELINUX_DEVELOP=y
+CONFIG_UCLAMP_TASK=y
+CONFIG_UCLAMP_TASK_GROUP=y
+CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y
+CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y
+CONFIG_CPU_FREQ_GOV_PERFORMANCE=y
+CONFIG_PSI=y
+CONFIG_PSI_DEFAULT_DISABLED=n
+CONFIG_COMPACTION=y
+CONFIG_MIGRATION=y
+CONFIG_TRANSPARENT_HUGEPAGE=y
+CONFIG_TRANSPARENT_HUGEPAGE_MADVISE=y
+CONFIG_ANDROID_BINDER_IPC=y
+CONFIG_ANDROID_BINDERFS=y
+CONFIG_DMABUF_HEAPS=y
+CONFIG_DMABUF_HEAPS_SYSTEM=y
+CONFIG_DMABUF_HEAPS_CMA=y
+CONFIG_MEMFD_CREATE=y
+CONFIG_EROFS_FS=y
+CONFIG_EROFS_FS_ZIP=y
+CONFIG_F2FS_FS=y
+CONFIG_EXT4_FS=y
+CONFIG_INCREMENTAL_FS=y
+CONFIG_DM_VERITY=y
+CONFIG_DM_SNAPSHOT=y
+CONFIG_DM_LINEAR=y
+CONFIG_BPF=y
+CONFIG_BPF_SYSCALL=y
+CONFIG_BPF_JIT=y
+CONFIG_BPF_JIT_ALWAYS_ON=y
+CONFIG_CGROUPS=y
+CONFIG_CGROUP_SCHED=y
+CONFIG_CGROUP_BPF=y
+CONFIG_MEMCG=y
+CONFIG_BLK_CGROUP=y
+CONFIG_NET_CLS_BPF=y
+CONFIG_NET_ACT_BPF=y
+CONFIG_NET_SCH_INGRESS=y
+CONFIG_NET_CLS_ACT=y
+CONFIG_LWTUNNEL_BPF=y
+CONFIG_INET_DIAG=y
+CONFIG_INET_TCP_DIAG=y
+CONFIG_INET_UDP_DIAG=y
+CONFIG_INET_RAW_DIAG=y
+CONFIG_NETFILTER_XT_MATCH_OWNER=y
+CONFIG_INPUT_UINPUT=y
+CONFIG_UHID=y
+CONFIG_USB_CONFIGFS_F_FFS=y
+CONFIG_USB_CONFIGFS_F_MTP=y
+CONFIG_RUST=n
+CONFIG_ANDROID_BINDER_IPC_RUST=n
 CONFIG_PAGE_OWNER=n
 EOF
 )"
 
   cd "${KERNEL_DIR}/common"
+  sed -i '/rust_binder/d' modules.bzl BUILD.bazel android/* 2>/dev/null || true
   if grep -q 'KBUILD_CFLAGS += -O2' Makefile; then
     sed -i 's/KBUILD_CFLAGS += -O2/KBUILD_CFLAGS += -O3/g' Makefile
     echo "Patched KBUILD_CFLAGS to -O3 in common/Makefile"
