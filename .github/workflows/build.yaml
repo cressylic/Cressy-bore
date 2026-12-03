@@ -29,7 +29,7 @@ on:
         required: false
         default: ""
       susfs:
-        description: "SuSFS"
+        description: "SuSFS (berlaku jika Branch = 6.12)"
         type: choice
         options:
           - susfs
@@ -60,7 +60,7 @@ jobs:
     name: "Build (${{ matrix.target }})"
     needs: resolve-matrix
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -101,7 +101,12 @@ jobs:
           ARGS=(--target "${{ matrix.target }}")
           [[ -n "${{ inputs.ksu_branch }}" ]] && ARGS+=(--ksu-branch "${{ inputs.ksu_branch }}")
           [[ -n "${{ inputs.kernel_name }}" ]] && ARGS+=(--kernel-name "${{ inputs.kernel_name }}")
-          [[ "${{ inputs.susfs }}" == "susfs" ]] && ARGS+=(--susfs)
+
+          if [[ "${{ matrix.target }}" == "6.12-susfs" ]]; then
+            [[ "${{ inputs.susfs }}" != "no-susfs" ]] && ARGS+=(--susfs)
+          elif [[ "${{ inputs.targets }}" == "6.12" && "${{ inputs.susfs }}" == "susfs" ]]; then
+            ARGS+=(--susfs)
+          fi
 
           ./build.sh "${ARGS[@]}"
 
