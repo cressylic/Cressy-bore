@@ -12,7 +12,7 @@ set -euo pipefail
 # Constants
 # ---------------------------------------------------------------------------
 
-readonly CUSTOM_REPO="https://github.com/Arkael-Dev/arkael-kernel-a12-5.10"
+readonly CUSTOM_REPO="https://github.com/cressylic/Merge"
 readonly ANDROID_VERSION="android16"
 readonly KERNEL_VERSION="6.12"
 readonly MANIFEST_SUBLEVEL="38"
@@ -103,9 +103,9 @@ KSU_GIT_TAG=""
 
 resolve_custom_branch() {
   if [[ "$TARGET" == "6.12" ]]; then
-    CUSTOM_BRANCH="6.12"
+    CUSTOM_BRANCH="merge/6.12.120"
   else
-    CUSTOM_BRANCH="6.12-susfs24"
+    CUSTOM_BRANCH="merge/6.12.120-susfs24"
   fi
 }
 
