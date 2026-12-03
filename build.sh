@@ -331,12 +331,6 @@ for bzl in targets:
         print(f"Patched clang resource version in {os.path.relpath(bzl, kdir)}")
 PY
 
-  if [[ -n "$res_ver" && -f "${KERNEL_DIR}/common/rust/Makefile" ]]; then
-    if ! grep -q "lib/clang/${res_ver}/include" "${KERNEL_DIR}/common/rust/Makefile"; then
-      sed -i "s|BINDGEN_EXTRA_CLANG_ARGS|BINDGEN_EXTRA_CLANG_ARGS += -isystem \$(objtree)/../prebuilts/clang/host/linux-x86/${CLANG_REV}/lib/clang/${res_ver}/include\nBINDGEN_EXTRA_CLANG_ARGS|" "${KERNEL_DIR}/common/rust/Makefile"
-    fi
-  fi
-
   echo "=== Verifikasi versi Clang di Kleaf ==="
   grep -rnE "CLANG_VERSION|r614150|r536225" \
     "${clang_parent}/versions.bzl" \
@@ -844,6 +838,7 @@ CONFIG_UPROBES=y
 CONFIG_UPROBE_EVENTS=y
 CONFIG_FUSE_BPF=y
 CONFIG_DEBUG_INFO_BTF=y
+CONFIG_RUST=n
 EOF
 )"
 }
