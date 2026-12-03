@@ -895,6 +895,10 @@ remove_protected_exports() {
   if grep -q 'protected_module_names_list' common/BUILD.bazel; then
     perl -pi -e 's/^\s*protected_module_names_list\s*=\s*":gki_(?:aarch64|x86_64)_protected_module_names",\s*$//;' common/BUILD.bazel
   fi
+
+  if grep -q 'kmi_symbol_list_strict_mode' common/BUILD.bazel; then
+    sed -i 's/kmi_symbol_list_strict_mode = True/kmi_symbol_list_strict_mode = False/g' common/BUILD.bazel
+  fi
 }
 
 clean_kernel_flags() {
@@ -972,14 +976,18 @@ _run_bazel_build() {
   )
 
   tools/bazel build \
+    --verbose_failures \
     --config=fast \
     --config=stamp \
+    --nokmi_symbol_list_strict_mode \
     "${extra_cxx_flags[@]}" \
     --disk_cache="${HOME}/.cache/bazel" \
     //common:kernel_aarch64/Image \
   || tools/bazel build \
+    --verbose_failures \
     --config=fast \
     --config=stamp \
+    --nokmi_symbol_list_strict_mode \
     "${extra_cxx_flags[@]}" \
     --disk_cache="${HOME}/.cache/bazel" \
     //common:kernel_aarch64/Image
