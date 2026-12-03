@@ -698,8 +698,8 @@ setup_bore() {
   log "Setting up BORE Scheduler (linux-6.12)"
   cd "${KERNEL_DIR}/common"
 
-  if grep -q 'CONFIG_SCHED_BORE' init/Kconfig; then
-    echo "BORE Scheduler already present in kernel source"
+  if [[ -f "include/linux/sched/bore.h" ]] || grep -Eq '^\s*config\s+SCHED_BORE\b' init/Kconfig kernel/sched/Kconfig 2>/dev/null; then
+    echo "BORE Scheduler already present in kernel source — enabling CONFIG_SCHED_BORE=y"
     apply_kconfig "CONFIG_SCHED_BORE=y"
     return 0
   fi
@@ -709,7 +709,8 @@ setup_bore() {
   git clone --depth=1 https://github.com/firelzrd/bore-scheduler.git
 
   local bore_patch
-  bore_patch="$(find "${WORKSPACE}/bore-scheduler" -type f -name '*6.12*bore*.patch' | sort -V | tail -n1 || true)"
+  bore_patch="$(find "${WORKSPACE}/bore-scheduler/patches/stable" -type f -name '*6.12*bore*.patch' 2>/dev/null | sort -V | tail -n1 || true)"
+  [[ -f "$bore_patch" ]] || bore_patch="$(find "${WORKSPACE}/bore-scheduler" -type f -name '*6.12*bore*.patch' | sort -V | tail -n1 || true)"
   [[ -f "$bore_patch" ]] || die "Patch BORE untuk kernel 6.12 tidak ditemukan"
 
   echo "Applying BORE patch: ${bore_patch}"
@@ -792,6 +793,7 @@ CONFIG_UPROBES=y
 CONFIG_UPROBE_EVENTS=y
 CONFIG_FUSE_BPF=y
 CONFIG_DEBUG_INFO_BTF=y
+CONFIG_WERROR=n
 CONFIG_LTO_NONE=n
 CONFIG_LTO_CLANG_THIN=n
 CONFIG_LTO_CLANG_FULL=y
