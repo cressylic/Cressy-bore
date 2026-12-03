@@ -343,12 +343,17 @@ for bzl in targets:
         t = re.sub(r'(lib/clang/)[0-9]+(?:\.[0-9]+)*', rf'\g<1>{res_ver}', t)
         t = re.sub(r'("clang_version"\s*:\s*")[0-9]+(?:\.[0-9]+)*(")', rf'\g<1>{res_ver}\g<2>', t)
         t = re.sub(r'(CLANG_VERSION\s*=\s*")[0-9]+(?:\.[0-9]+)*(")', rf'\g<1>{res_ver}\g<2>', t)
-    if bzl == os.path.join(clang_parent, clang_rev, "BUILD.bazel") and '"include/**"' not in t and "'include/**'" not in t:
-        t = re.sub(
-            r"""(glob\(\s*\[\s*)(["']lib/clang/)""",
-            r'\1"include/**", \2',
+    if bzl == os.path.join(clang_parent, clang_rev, "BUILD.bazel") and '"include/**"' not in t:
+        t, n = re.subn(
+            r'(\bname\s*=\s*)(["\'])includes\2',
+            r'\1\2orig_includes\2',
             t,
+            count=1,
         )
+        if n > 0:
+            t += '\nfilegroup(\n    name = "includes",\n    srcs = [":orig_includes"] + glob(["include/**"]),\n    visibility = ["//visibility:public"],\n)\n'
+        else:
+            t += '\nfilegroup(\n    name = "includes",\n    srcs = glob(["include/**", "lib/clang/*/include/**"]),\n    visibility = ["//visibility:public"],\n)\n'
     if t != orig:
         with open(bzl, "w", encoding="utf-8") as f:
             f.write(t)
@@ -993,15 +998,13 @@ _run_bazel_build() {
     "--cxxopt=-D_LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE"
   )
 
-  local cfg_site cfg_dir
-  while IFS= read -r cfg_site; do
-    cfg_dir="${cfg_site#"${KERNEL_DIR}"/}"
-    cfg_dir="$(dirname "$cfg_dir")"
+  local target_cfg_dir="${clang_rel}/include/x86_64-unknown-linux-musl/c++/v1"
+  if [[ -d "${KERNEL_DIR}/${target_cfg_dir}" ]]; then
     extra_cxx_flags+=(
-      "--host_cxxopt=-isystem" "--host_cxxopt=${cfg_dir}"
-      "--cxxopt=-isystem" "--cxxopt=${cfg_dir}"
+      "--host_cxxopt=-isystem" "--host_cxxopt=${target_cfg_dir}"
+      "--cxxopt=-isystem" "--cxxopt=${target_cfg_dir}"
     )
-  done < <(find "${KERNEL_DIR}/${clang_rel}/include" -name '__config_site' 2>/dev/null || true)
+  fi
 
   extra_cxx_flags+=(
     "--host_cxxopt=-isystem" "--host_cxxopt=${cxx_inc}"
