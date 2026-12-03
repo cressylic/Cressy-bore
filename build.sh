@@ -780,7 +780,7 @@ apply_unicode_fix() {
 }
 
 setup_misc_and_btf() {
-  log "Setting up maximal performance configs (Full LTO, MGLRU, 300Hz, -O3, Kyber, ZRAM LZ4)"
+  log "Setting up maximal performance configs (ThinLTO, MGLRU, 300Hz, -O3, Kyber, ZRAM LZ4)"
   apply_kconfig "$(cat <<'EOF'
 CONFIG_OVERLAY_FS=y
 CONFIG_TMPFS_XATTR=y
@@ -795,8 +795,8 @@ CONFIG_FUSE_BPF=y
 CONFIG_DEBUG_INFO_BTF=y
 CONFIG_WERROR=n
 CONFIG_LTO_NONE=n
-CONFIG_LTO_CLANG_THIN=n
-CONFIG_LTO_CLANG_FULL=y
+CONFIG_LTO_CLANG_THIN=y
+CONFIG_LTO_CLANG_FULL=n
 CONFIG_PREEMPT=y
 CONFIG_PREEMPT_VOLUNTARY=n
 CONFIG_PREEMPT_NONE=n
@@ -924,7 +924,7 @@ _run_legacy_build() {
   SKIP_EXT_MODULES=1 \
   SKIP_CP_KERNEL_HDR=1 \
   OUT_DIR="$OUT_DIR" \
-  LTO=full \
+  LTO=thin \
   BUILD_CONFIG=common/build.config.gki.aarch64 \
   build/build.sh -j"$(nproc)" \
   CC="ccache clang" CXX="ccache clang++" HOSTCC="ccache clang" HOSTCXX="ccache clang++"
@@ -934,7 +934,7 @@ _run_bazel_build() {
   tools/bazel \
     --host_jvm_args=-Xmx3g \
     build \
-    --lto=full \
+    --lto=thin \
     --local_ram_resources=11264 \
     --config=stamp \
     --nokmi_symbol_list_strict_mode \
@@ -943,7 +943,7 @@ _run_bazel_build() {
   || tools/bazel \
     --host_jvm_args=-Xmx3g \
     build \
-    --lto=full \
+    --lto=thin \
     --local_ram_resources=11264 \
     --config=stamp \
     --nokmi_symbol_list_strict_mode \
