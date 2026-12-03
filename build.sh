@@ -2,9 +2,7 @@
 #
 # Kernel build script
 # Builds a GKI 6.12 kernel (android16) with KernelSU-Next, Baseband Guard,
-# DroidSpaces, NTSync, BORE Scheduler, ThinLTO, MGLRU, 300Hz, -O3,
-# GSI/AOSP compatibility configs, and assorted performance patches,
-# then packages AnyKernel3.
+# DroidSpaces, NTSync and assorted config patches, then packages AnyKernel3.
 #
 # Usage: ./build.sh --target <6.12|6.12-susfs> [options]
 
@@ -168,15 +166,6 @@ setup_build_environment() {
 
   sudo apt-get update -qq
   sudo apt-get install -y -qq dwarves libelf-dev
-
-  if [[ $(swapon --show | wc -l) -le 1 ]]; then
-    log "Adding 10GB swapfile for kernel build"
-    sudo fallocate -l 10G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=10240
-    sudo chmod 600 /swapfile
-    sudo mkswap /swapfile
-    sudo swapon /swapfile
-    free -h
-  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -536,17 +525,6 @@ setup_kernelsu() {
   fi
 
   (cd KernelSU-Next/kernel && _ksu_stamp_version)
-  for kbuild_candidate in \
-    "${KERNEL_DIR}/common/drivers/kernelsu/Kbuild" \
-    "${KERNEL_DIR}/KernelSU-Next/kernel/Kbuild"; do
-    if [[ -f "$kbuild_candidate" ]]; then
-      sed -i '/KSU_GIT_VERSION not defined/d; /KSU_VERSION_TAG not defined/d' "$kbuild_candidate"
-      if ! grep -q '^KSU_GIT_VERSION :=' "$kbuild_candidate"; then
-        sed -i "1i KSU_GIT_VERSION := ${KSU_VERSION:-33771}\nKSU_VERSION_TAG := ${KSU_GIT_TAG:-v3.4.2}\nccflags-y += -DKSU_VERSION=${KSU_VERSION:-33771} -DKSU_VERSION_TAG=\\\"${KSU_GIT_TAG:-v3.4.2}\\\"" "$kbuild_candidate"
-      fi
-    fi
-  done
-
   _ksu_apply_more_managers
 
   if (( SUSFS )); then
@@ -628,7 +606,6 @@ CONFIG_NET_SCH_FQ=y
 CONFIG_NET_SCH_FQ_CODEL=y
 CONFIG_NET_SCH_CAKE=y
 CONFIG_NET_ACT_CONNMARK=y
-CONFIG_NET_RX_BUSY_POLL=y
 CONFIG_IP_NF_TARGET_TTL=y
 CONFIG_IP6_NF_TARGET_HL=y
 CONFIG_IP6_NF_MATCH_HL=y
@@ -703,36 +680,6 @@ setup_ntsync() {
 }
 
 # ---------------------------------------------------------------------------
-# Stage: BORE Scheduler (Burst-Oriented Response Enhancer)
-# ---------------------------------------------------------------------------
-
-setup_bore() {
-  log "Setting up BORE Scheduler (linux-6.12)"
-  cd "${KERNEL_DIR}/common"
-
-  if [[ -f "include/linux/sched/bore.h" ]] || grep -Eq '^\s*config\s+SCHED_BORE\b' init/Kconfig kernel/sched/Kconfig 2>/dev/null; then
-    echo "BORE Scheduler already present in kernel source — enabling CONFIG_SCHED_BORE=y"
-    apply_kconfig "CONFIG_SCHED_BORE=y"
-    return 0
-  fi
-
-  cd "$WORKSPACE"
-  rm -rf bore-scheduler
-  git clone --depth=1 https://github.com/firelzrd/bore-scheduler.git
-
-  local bore_patch
-  bore_patch="$(find "${WORKSPACE}/bore-scheduler/patches/stable" -type f -name '*6.12*bore*.patch' 2>/dev/null | sort -V | tail -n1 || true)"
-  [[ -f "$bore_patch" ]] || bore_patch="$(find "${WORKSPACE}/bore-scheduler" -type f -name '*6.12*bore*.patch' | sort -V | tail -n1 || true)"
-  [[ -f "$bore_patch" ]] || die "Patch BORE untuk kernel 6.12 tidak ditemukan"
-
-  echo "Applying BORE patch: ${bore_patch}"
-  cd "${KERNEL_DIR}/common"
-  patch -p1 --forward -F3 < "$bore_patch" || die "Gagal menerapkan BORE patch"
-
-  apply_kconfig "CONFIG_SCHED_BORE=y"
-}
-
-# ---------------------------------------------------------------------------
 # Stage: SUSFS (opsional, --susfs, hanya target 6.12)
 # ---------------------------------------------------------------------------
 
@@ -764,7 +711,7 @@ setup_susfs() {
 }
 
 # ---------------------------------------------------------------------------
-# Stage: misc patches (ptrace, unicode, extra kconfig, -O3)
+# Stage: misc patches (ptrace, unicode, extra kconfig)
 # ---------------------------------------------------------------------------
 
 _kernel_version_le() {
@@ -792,7 +739,7 @@ apply_unicode_fix() {
 }
 
 setup_misc_and_btf() {
-  log "Setting up maximal performance configs (ThinLTO, MGLRU, 300Hz, -O3, Kyber, ZRAM LZ4, GSI/AOSP)"
+  log "Setting up misc kernel configs"
   apply_kconfig "$(cat <<'EOF'
 CONFIG_OVERLAY_FS=y
 CONFIG_TMPFS_XATTR=y
@@ -805,46 +752,19 @@ CONFIG_UPROBES=y
 CONFIG_UPROBE_EVENTS=y
 CONFIG_FUSE_BPF=y
 CONFIG_DEBUG_INFO_BTF=y
-CONFIG_WERROR=n
-CONFIG_LTO_NONE=n
-CONFIG_LTO_CLANG_THIN=y
-CONFIG_LTO_CLANG_FULL=n
-CONFIG_PREEMPT=y
-CONFIG_PREEMPT_VOLUNTARY=n
-CONFIG_PREEMPT_NONE=n
-CONFIG_HZ_250=n
-CONFIG_HZ_300=y
-CONFIG_HZ=300
-CONFIG_LRU_GEN=y
-CONFIG_LRU_GEN_ENABLED=y
-CONFIG_LRU_GEN_STATS=n
-CONFIG_CRYPTO_LZ4=y
-CONFIG_CRYPTO_ZSTD=y
-CONFIG_ZRAM_DEF_COMP_LZ4=y
-CONFIG_MQ_IOSCHED_KYBER=y
-CONFIG_IOSCHED_BFQ=y
-CONFIG_UBSAN=n
-CONFIG_UBSAN_TRAP=n
-CONFIG_KFENCE=n
-CONFIG_SCHED_DEBUG=n
-CONFIG_SCHEDSTATS=n
-CONFIG_SLUB_DEBUG=n
-CONFIG_DEBUG_PREEMPT=n
+EOF
+)"
+}
+
+setup_gsi_aosp() {
+  log "Applying GSI & AOSP compatibility configs"
+  apply_kconfig "$(cat <<'EOF'
 CONFIG_IKCONFIG=y
 CONFIG_IKCONFIG_PROC=y
 CONFIG_SECURITY_SELINUX=y
 CONFIG_SECURITY_SELINUX_DEVELOP=y
-CONFIG_UCLAMP_TASK=y
-CONFIG_UCLAMP_TASK_GROUP=y
-CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y
-CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y
-CONFIG_CPU_FREQ_GOV_PERFORMANCE=y
 CONFIG_PSI=y
 CONFIG_PSI_DEFAULT_DISABLED=n
-CONFIG_COMPACTION=y
-CONFIG_MIGRATION=y
-CONFIG_TRANSPARENT_HUGEPAGE=y
-CONFIG_TRANSPARENT_HUGEPAGE_MADVISE=y
 CONFIG_ANDROID_BINDER_IPC=y
 CONFIG_ANDROID_BINDERFS=y
 CONFIG_DMABUF_HEAPS=y
@@ -882,18 +802,8 @@ CONFIG_INPUT_UINPUT=y
 CONFIG_UHID=y
 CONFIG_USB_CONFIGFS_F_FFS=y
 CONFIG_USB_CONFIGFS_F_MTP=y
-CONFIG_RUST=n
-CONFIG_ANDROID_BINDER_IPC_RUST=n
-CONFIG_PAGE_OWNER=n
 EOF
 )"
-
-  cd "${KERNEL_DIR}/common"
-  sed -i '/rust_binder/d' modules.bzl BUILD.bazel android/* 2>/dev/null || true
-  if grep -q 'KBUILD_CFLAGS += -O2' Makefile; then
-    sed -i 's/KBUILD_CFLAGS += -O2/KBUILD_CFLAGS += -O3/g' Makefile
-    echo "Patched KBUILD_CFLAGS to -O3 in common/Makefile"
-  fi
 }
 
 setup_performance() {
@@ -939,10 +849,6 @@ remove_protected_exports() {
 
   if grep -q 'protected_module_names_list' common/BUILD.bazel; then
     perl -pi -e 's/^\s*protected_module_names_list\s*=\s*":gki_(?:aarch64|x86_64)_protected_module_names",\s*$//;' common/BUILD.bazel
-  fi
-
-  if grep -q 'kmi_symbol_list_strict_mode' common/BUILD.bazel; then
-    sed -i 's/kmi_symbol_list_strict_mode = True/kmi_symbol_list_strict_mode = False/g' common/BUILD.bazel
   fi
 }
 
@@ -998,22 +904,14 @@ _run_legacy_build() {
 }
 
 _run_bazel_build() {
-  tools/bazel \
-    --host_jvm_args=-Xmx3g \
-    build \
-    --lto=thin \
-    --local_ram_resources=11264 \
+  tools/bazel build \
+    --config=fast \
     --config=stamp \
-    --nokmi_symbol_list_strict_mode \
     --disk_cache="${HOME}/.cache/bazel" \
     //common:kernel_aarch64/Image \
-  || tools/bazel \
-    --host_jvm_args=-Xmx3g \
-    build \
-    --lto=thin \
-    --local_ram_resources=11264 \
+  || tools/bazel build \
+    --config=fast \
     --config=stamp \
-    --nokmi_symbol_list_strict_mode \
     --disk_cache="${HOME}/.cache/bazel" \
     //common:kernel_aarch64/Image
 }
@@ -1122,10 +1020,10 @@ main() {
   setup_networking
   setup_droidspaces
   setup_ntsync
-  setup_bore
   apply_ptrace_patch
   apply_unicode_fix
   setup_misc_and_btf
+  setup_gsi_aosp
   setup_performance
   apply_kernel_branding
   remove_protected_exports
