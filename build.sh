@@ -343,16 +343,12 @@ for bzl in targets:
         t = re.sub(r'(lib/clang/)[0-9]+(?:\.[0-9]+)*', rf'\g<1>{res_ver}', t)
         t = re.sub(r'("clang_version"\s*:\s*")[0-9]+(?:\.[0-9]+)*(")', rf'\g<1>{res_ver}\g<2>', t)
         t = re.sub(r'(CLANG_VERSION\s*=\s*")[0-9]+(?:\.[0-9]+)*(")', rf'\g<1>{res_ver}\g<2>', t)
-    if bzl == os.path.join(clang_parent, clang_rev, "BUILD.bazel") and '"include/**"' not in t:
-        t2, n = re.subn(
-            r'(name\s*=\s*"includes"[\s\S]*?srcs\s*=\s*glob\(\s*\[)',
-            r'\1\n        "include/**",',
+    if bzl == os.path.join(clang_parent, clang_rev, "BUILD.bazel") and '"include/**"' not in t and "'include/**'" not in t:
+        t = re.sub(
+            r"""(glob\(\s*\[\s*)(["']lib/clang/)""",
+            r'\1"include/**", \2',
             t,
-            count=1,
         )
-        if n == 0:
-            t2 = t + '\nfilegroup(\n    name = "includes",\n    srcs = glob(["include/**", "lib/clang/*/include/**"]),\n    visibility = ["//visibility:public"],\n)\n'
-        t = t2
     if t != orig:
         with open(bzl, "w", encoding="utf-8") as f:
             f.write(t)
