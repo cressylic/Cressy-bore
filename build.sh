@@ -432,6 +432,10 @@ apply_kernel_fixes() {
   log "Applying kernel fixes"
   cd "${KERNEL_DIR}/common"
 
+  if [[ -f "kernel/trace/trace_probe.c" ]]; then
+    sed -i 's/const struct btf_param \*params;/const struct btf_param *params = NULL;/' "kernel/trace/trace_probe.c"
+  fi
+
   local glibc_version
   glibc_version="$(ldd --version 2>/dev/null | head -n1 | awk '{print $NF}')"
 
@@ -839,6 +843,7 @@ CONFIG_UPROBE_EVENTS=y
 CONFIG_FUSE_BPF=y
 CONFIG_DEBUG_INFO_BTF=y
 CONFIG_RUST=n
+CONFIG_WERROR=n
 EOF
 )"
 }
