@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Kernel build script
-# Builds a GKI 6.12 kernel (android16) with KernelSU-Next, Baseband Guard,
+# Builds a GKI 6.12 kernel (android16) with MamboSU (xxksu), Baseband Guard,
 # DroidSpaces, NTSync and assorted config patches, then packages AnyKernel3.
 #
 # Usage: ./build.sh --target <6.12|6.12-susfs> [options]
@@ -44,7 +44,7 @@ Usage: $0 --target <6.12|6.12-susfs> [options]
 
 Options:
   --target <6.12|6.12-susfs>     Which kernel source branch to build (required)
-  --ksu-branch <ref>       KernelSU-Next branch/commit (default: next tip)
+  --ksu-branch <ref>       MamboSU / xxksu branch or ref (default: xxksu)
   --kernel-name <tag>      Override branding tag (default: Cressylic)
   --susfs                  Pasang SUSFS gki-android16-6.12 (hanya --target 6.12)
   -h, --help                Show this help
@@ -366,181 +366,59 @@ apply_kernel_fixes() {
 }
 
 # ---------------------------------------------------------------------------
-# Stage: KernelSU-Next
+# Stage: MamboSU (xxksu)
 # ---------------------------------------------------------------------------
-
-_ksu_checkout_branch() {
-  local ksu_repo="https://github.com/KernelSU-Next/KernelSU-Next.git"
-  local ksu_input="${KSU_BRANCH:-next}"
-
-  [[ -z "$KSU_BRANCH" || "$KSU_BRANCH" == "next" ]] && return
-
-  git -C KernelSU-Next/kernel fetch --depth=50 origin "$ksu_input"
-  if git ls-remote --heads "$ksu_repo" "$ksu_input" | grep -q .; then
-    git -C KernelSU-Next/kernel checkout "origin/${ksu_input}"
-  else
-    git -C KernelSU-Next/kernel checkout "$ksu_input"
-  fi
-}
 
 _ksu_stamp_version() {
   local commits_count base_version=30000
-  commits_count=$(git rev-list --count HEAD)
+  commits_count=$(git rev-list --count HEAD 2>/dev/null || echo 0)
   KSU_VERSION=$((commits_count + base_version))
-  sed -i "s/^KSU_VERSION_FALLBACK := 1$/KSU_VERSION_FALLBACK := ${KSU_VERSION}/" Kbuild
-
-  KSU_GIT_TAG="$(git describe --tags --abbrev=0 2>/dev/null || echo v0.0.1)"
-  sed -i "s/^KSU_VERSION_TAG_FALLBACK := v0.0.1$/KSU_VERSION_TAG_FALLBACK := ${KSU_GIT_TAG}/" Kbuild
-}
-
-_ksu_apply_more_managers() {
-  log "Applying more managers support to KernelSU-Next"
-
-  local ksu_kernel_dir=""
-  local dir_candidate
-  for dir_candidate in \
-    "${KERNEL_DIR}/KernelSU-Next/kernel" \
-    "${KERNEL_DIR}/common/drivers/kernelsu/kernel" \
-    "${KERNEL_DIR}/common/drivers/kernelsu"; do
-    if [[ -d "$dir_candidate" ]]; then
-      ksu_kernel_dir="$dir_candidate"
-      break
-    fi
-  done
-
-  [[ -n "$ksu_kernel_dir" ]] || die "KernelSU-Next kernel directory not found"
-
-  local target_file
-  target_file="$(grep -rl 'KSU_NEXT_MANAGER_LIST' "$ksu_kernel_dir" 2>/dev/null | head -n1 || true)"
-
-  if [[ -z "$target_file" ]]; then
-    warn "KSU_NEXT_MANAGER_LIST not found in ${ksu_kernel_dir}; skipping"
-    return 0
-  fi
-
-  local mambosu_entry="${MAMBOSU_ENTRY:-0x110af1d:a9462b8b98ea1ca7901b0cbdcebfaa35f0aa95e51b01d66e6b6d2c81b97746d8}"
-  local extra_managers="0x375:484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588,0x384:a9462b8b98ea1ca7901b0cbdcebfaa35f0aa95e51b01d66e6b6d2c81b97746d8,0x396:f415f4ed9435427e1fdf7f1fccd4dbc07b3d6b8751e4dbcec6f19671f427870b,0x381:52d52d8c8bfbe53dc2b6ff1c613184e2c03013e090fe8905d8e3d5dc2658c2e4,0x377:d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64,0x35c:947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef,0x385:2b8a1087ec94d19ed3c0aa468fb6dcc3e0af5ea0d683bd64da20051847184e8e,0x2cc:2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458,${mambosu_entry}"
-
-  MAMBOSU_ENTRY="$mambosu_entry" EXTRA_MANAGERS="$extra_managers" TARGET_FILE="$target_file" python3 - <<'PY'
-import os, re, sys
-
-path = os.environ["TARGET_FILE"]
-mambosu = os.environ["MAMBOSU_ENTRY"].strip()
-extra = os.environ["EXTRA_MANAGERS"]
-
-if not re.fullmatch(r"0x[0-9a-fA-F]+:[0-9a-fA-F]{64}", mambosu):
-    print(f"Invalid MAMBOSU_ENTRY format: {mambosu}", file=sys.stderr)
-    sys.exit(1)
-
-with open(path, "r", encoding="utf-8") as f:
-    content = f.read()
-
-def append_entry(match):
-    line = match.group(0)
-    to_add = [item.strip() for item in extra.split(",") if item.strip() and item.strip() not in line]
-    if not to_add:
-        return line
-    return line.rstrip() + "," + ",".join(to_add)
-
-new_content, count = re.subn(
-    r"^KSU_NEXT_MANAGER_LIST\s*:=\s*.+$",
-    append_entry,
-    content,
-    flags=re.M,
-)
-
-if count == 0:
-    sys.exit(0)
-
-with open(path, "w", encoding="utf-8") as f:
-    f.write(new_content)
-print(f"Updated KSU_NEXT_MANAGER_LIST in {path}")
-PY
-}
-
-_ksu_fix_selinux_hide_linkage() {
-  local patch_file="${PATCH_DIR}/kernelsu-static.patch"
-  [[ -f "$patch_file" ]] || die "${patch_file} not found"
-
-  local hide_file="${KERNEL_DIR}/common/drivers/kernelsu/feature/selinux_hide.c"
-  if [[ ! -f "$hide_file" ]]; then
-    hide_file="${KERNEL_DIR}/KernelSU-Next/kernel/feature/selinux_hide.c"
-  fi
-  [[ -f "$hide_file" ]] || die "selinux_hide.c not found in any known location"
-
-  local rel_path="${hide_file#"${KERNEL_DIR}"/}"
-  log "Checking selinux_hide.c static-linkage patch state (${rel_path})"
-
-  if grep -q '^static int security_context_to_sid_with_policy' "$hide_file"; then
-    echo "selinux_hide.c already has the static-linkage fix upstream — skipping patch"
-    return 0
-  fi
-
-  local dry_run_output
-  if dry_run_output=$(patch -p0 --forward --dry-run "$hide_file" < "$patch_file" 2>&1); then
-    log "Applying kernelsu-static.patch to ${rel_path}"
-    patch -p0 --forward "$hide_file" < "$patch_file"
-  elif grep -q "Reversed (or previously applied)" <<<"$dry_run_output"; then
-    echo "selinux_hide.c already has the static-linkage fix upstream — skipping patch"
+  if [[ -f Kbuild ]]; then
+    sed -i "s/^KSU_VERSION_FALLBACK := .*/KSU_VERSION_FALLBACK := ${KSU_VERSION}/" Kbuild || true
+    KSU_GIT_TAG="$(git describe --tags --abbrev=0 2>/dev/null || echo xxksu)"
+    sed -i "s/^KSU_VERSION_TAG_FALLBACK := .*/KSU_VERSION_TAG_FALLBACK := ${KSU_GIT_TAG}/" Kbuild || true
   else
-    echo "$dry_run_output" >&2
-    die "kernelsu-static.patch failed to apply to ${rel_path}"
+    KSU_GIT_TAG="xxksu"
   fi
-}
-
-_ksu_fix_sus_path_uid_filter() {
-  local hdr="common/include/linux/susfs.h"
-  local tracker="KernelSU-Next/kernel/manager/throne_tracker.h"
-  local dispatch="KernelSU-Next/kernel/supercall/dispatch.c"
-
-  [[ -f "$hdr" ]] || die "${hdr} not found"
-  if grep -q 'susfs_parse_sus_path_app_strings' "$hdr"; then
-    echo "kernel SUSFS has sus_path_uid_filter, nothing to remove"
-    return 0
-  fi
-
-  log "Removing sus_path_uid_filter calls (not in kernel SUSFS)"
-  sed -i '/susfs_parse_sus_path_app_strings();/d' "$tracker"
-  sed -i '/case CMD_SUSFS_SET_SUS_PATH_UID_FILTER:/,/return 0;/d' "$dispatch"
-
-  ! grep -qE 'susfs_parse_sus_path_app_strings|susfs_set_sus_path_uid_filter' "$tracker" "$dispatch" \
-    || die "failed to remove sus_path_uid_filter calls"
 }
 
 setup_kernelsu() {
   cd "$KERNEL_DIR"
+  rm -rf KernelSU-Next common/drivers/kernelsu
 
-  if (( SUSFS )); then
-    local ksu_fork="https://github.com/pershoot/KernelSU-Next.git"
-    local ksu_fork_ref="${KSU_BRANCH:-dev-susfs}"
-    log "Setting up KernelSU-Next (pershoot fork @ ${ksu_fork_ref}, SUSFS)"
-    rm -rf KernelSU-Next
-    git clone --branch "$ksu_fork_ref" "$ksu_fork" KernelSU-Next \
-      || die "gagal clone ${ksu_fork} (${ksu_fork_ref})"
-    curl -LSs "https://raw.githubusercontent.com/pershoot/KernelSU-Next/${ksu_fork_ref}/kernel/setup.sh" | bash -s "$ksu_fork_ref"
+  local mambosu_ref="${KSU_BRANCH:-xxksu}"
+  log "Setting up MamboSU (RapliVx/KernelSU @ ${mambosu_ref}, hookless/MamboHook)"
+
+  curl -LSs "https://raw.githubusercontent.com/RapliVx/KernelSU/${mambosu_ref}/kernel/setup.sh" | bash -s "$mambosu_ref" \
+    || die "gagal menjalankan setup.sh MamboSU (${mambosu_ref})"
+
+  local ksu_dir=""
+  local cand
+  for cand in \
+    "${KERNEL_DIR}/common/drivers/kernelsu/kernel" \
+    "${KERNEL_DIR}/common/drivers/kernelsu" \
+    "${KERNEL_DIR}/KernelSU/kernel" \
+    "${KERNEL_DIR}/KernelSU-Next/kernel"; do
+    if [[ -d "$cand" ]]; then
+      ksu_dir="$cand"
+      break
+    fi
+  done
+
+  if [[ -n "$ksu_dir" ]]; then
+    (cd "$ksu_dir" && _ksu_stamp_version)
   else
-    log "Setting up KernelSU-Next (official next)"
-    curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s next
-    _ksu_checkout_branch
+    warn "Direktori driver KSU tidak terdeteksi otomatis; memakai versi default"
+    KSU_VERSION="xxksu"
+    KSU_GIT_TAG="$mambosu_ref"
   fi
 
-  (cd KernelSU-Next/kernel && _ksu_stamp_version)
-  _ksu_apply_more_managers
-
-  if (( SUSFS )); then
-    _ksu_fix_sus_path_uid_filter
-  fi
-
-  bash "${GITHUB_WORKSPACE:-$PWD}/patches/ksu-fix-sched.sh" "${KERNEL_DIR}"
-
-  if (( SUSFS )); then
-    ( _ksu_fix_selinux_hide_linkage ) || warn "kernelsu-static.patch dilewati untuk fork SUSFS"
-  else
-    _ksu_fix_selinux_hide_linkage
-  fi
-
-  apply_kconfig "CONFIG_KSU=y"
-  echo "KSU version: $KSU_VERSION (tag: $KSU_GIT_TAG)"
+  apply_kconfig "$(cat <<'EOF'
+CONFIG_KSU=y
+CONFIG_KSU_TAMPER_SYSCALL_TABLE=y
+EOF
+)"
+  echo "MamboSU version: ${KSU_VERSION:-N/A} (ref: ${KSU_GIT_TAG:-N/A})"
 }
 
 # ---------------------------------------------------------------------------
@@ -699,7 +577,7 @@ setup_susfs() {
 
   local cfgs
   cfgs="$(grep -RhoE '^config KSU_SUSFS[A-Z0-9_]*' \
-            "${KERNEL_DIR}/common" "${KERNEL_DIR}/KernelSU-Next" \
+            "${KERNEL_DIR}/common" "${KERNEL_DIR}/KernelSU" "${KERNEL_DIR}/KernelSU-Next" \
             --include='Kconfig*' 2>/dev/null \
           | awk '{print "CONFIG_"$2"=y"}' | sort -u || true)"
   if [[ -n "$cfgs" ]]; then
@@ -1018,7 +896,6 @@ main() {
   apply_kernel_fixes
   setup_kernelsu
   setup_susfs
-  _ksu_apply_more_managers
   setup_bbg
   setup_networking
   setup_droidspaces
@@ -1038,7 +915,7 @@ main() {
 
   echo
   echo "============================================================"
-  echo " Done. KSU=${KSU_VERSION:-N/A} (${KSU_GIT_TAG:-N/A})"
+  echo " Done. MamboSU=${KSU_VERSION:-N/A} (${KSU_GIT_TAG:-N/A})"
   echo " Output: ${WORKSPACE}/out/${FILE_NAME}.zip"
   echo "============================================================"
 }
