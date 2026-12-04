@@ -429,6 +429,34 @@ apply_kernel_fixes() {
   log "Applying kernel fixes"
   cd "${KERNEL_DIR}/common"
 
+  # Fix 1: ensure MIRRED_NEST_LIMIT is available in include/linux/netdevice_xmit.h
+  local xmit_hdr="include/linux/netdevice_xmit.h"
+  if [[ -f "$xmit_hdr" ]] && grep -q "MIRRED_NEST_LIMIT" "$xmit_hdr"; then
+    if ! grep -q "#define MIRRED_NEST_LIMIT" "$xmit_hdr" && ! grep -q "sch_generic\.h" "$xmit_hdr"; then
+      python3 - "$xmit_hdr" << 'PY'
+import sys
+
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8", errors="replace") as f:
+    src = f.read()
+
+guard = """#ifndef MIRRED_NEST_LIMIT
+#define MIRRED_NEST_LIMIT 4
+#endif
+"""
+if "#include <linux/types.h>" in src:
+    src = src.replace("#include <linux/types.h>\n", "#include <linux/types.h>\n\n" + guard, 1)
+else:
+    src = guard + "\n" + src
+
+with open(p, "w", encoding="utf-8") as f:
+    f.write(src)
+PY
+      echo "  -> Fixed missing MIRRED_NEST_LIMIT in ${xmit_hdr}"
+    fi
+  fi
+
+  # Fix 2: resolve_btfids Makefile for newer glibc
   local glibc_version
   glibc_version="$(ldd --version 2>/dev/null | head -n1 | awk '{print $NF}')"
 
