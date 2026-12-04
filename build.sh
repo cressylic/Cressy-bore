@@ -7,7 +7,6 @@
 # Usage: ./build.sh --target <6.12|6.12-susfs> [options]
 
 set -euo pipefail
-export PYTHONUNBUFFERED=1
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -32,23 +31,23 @@ readonly BOT_EMAIL="cressylic-bot@users.noreply.github.com"
 
 readonly FULL_LOG="/tmp/full-build.log"
 readonly ERROR_TXT="${WORKSPACE}/out/build-errors.txt"
-readonly ERROR_TXT_TMP="/tmp/build-errors.txt"
 
 # ---------------------------------------------------------------------------
-# Auto extract errors on failure (runs after tee flushes full log)
+# Silent error log extractor on failure (no extra console output)
 # ---------------------------------------------------------------------------
 
-extract_errors_on_exit() {
+save_error_report_on_exit() {
   local exit_code=$?
   set +e
 
   if (( exit_code == 0 )); then
-    rm -f "$ERROR_TXT" "$ERROR_TXT_TMP"
+    rm -f "$ERROR_TXT" "${WORKSPACE}/out/full-build.log"
     return 0
   fi
 
   [[ -f "$FULL_LOG" ]] || return 0
   mkdir -p "${WORKSPACE}/out"
+  cp -f "$FULL_LOG" "${WORKSPACE}/out/full-build.log"
 
   python3 - "$FULL_LOG" "$ERROR_TXT" "$exit_code" << 'PY'
 import re, sys
@@ -95,16 +94,7 @@ with open(out_path, 'w', encoding='utf-8') as out:
     else:
         out.write("=== 40 BARIS TERAKHIR LOG ===\n")
         out.write('\n'.join(raw_lines[-40:]) + '\n')
-
-print(f"\n==================== RINGKASAN ERROR ({out_path}) ====================", flush=True)
-with open(out_path, 'r', encoding='utf-8') as out:
-    lines = out.readlines()
-print(''.join(lines[:100]), end='', flush=True)
-if len(lines) > 100:
-    print(f"... ({len(lines) - 100} baris lainnya tersimpan di {out_path}) ...", flush=True)
-print("==========================================================================", flush=True)
 PY
-  cp -f "$ERROR_TXT" "$ERROR_TXT_TMP" 2>/dev/null || true
 }
 
 # ---------------------------------------------------------------------------
@@ -417,11 +407,11 @@ extract_sublevel_and_name() {
 }
 
 # ---------------------------------------------------------------------------
-# Stage: complete 3-way merge & toolchain fixes (all subsystems in one pass)
+# Stage: complete 3-way merge & toolchain fixes
 # ---------------------------------------------------------------------------
 
 apply_kernel_fixes() {
-  log "Applying complete 3-way merge & kernel fixes"
+  log "Applying kernel fixes"
   cd "${KERNEL_DIR}/common"
 
   if ! git rev-parse -q --verify "refs/tags/v6.12.120" >/dev/null 2>&1; then
@@ -511,7 +501,7 @@ for path in PURE_120_FILES:
             with open(path, "wb") as f:
                 f.write(data)
             restored += 1
-print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly", flush=True)
+print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
 
 xmit_hdr = "include/linux/netdevice_xmit.h"
 if os.path.exists(xmit_hdr):
@@ -525,7 +515,7 @@ if os.path.exists(xmit_hdr):
             src = guard + "\n" + src
         with open(xmit_hdr, "w", encoding="utf-8") as f:
             f.write(src)
-        print("  -> Added MIRRED_NEST_LIMIT to include/linux/netdevice_xmit.h", flush=True)
+        print("  -> Added MIRRED_NEST_LIMIT to include/linux/netdevice_xmit.h")
 
 fs_hdr = "include/linux/fs.h"
 if os.path.exists(fs_hdr):
@@ -545,7 +535,7 @@ if os.path.exists(fs_hdr):
                 src = src[:end_brace + 1] + additions + src[end_brace + 1:]
                 with open(fs_hdr, "w", encoding="utf-8") as f:
                     f.write(src)
-                print("  -> Added killable inode_lock helpers to include/linux/fs.h", flush=True)
+                print("  -> Added killable inode_lock helpers to include/linux/fs.h")
 
 ptrace_c = "arch/arm64/kernel/ptrace.c"
 if os.path.exists(ptrace_c):
@@ -557,7 +547,7 @@ if os.path.exists(ptrace_c):
         src = src.replace(old_fn, new_fn, 1)
         with open(ptrace_c, "w", encoding="utf-8") as f:
             f.write(src)
-        print("  -> Marked update_syscall_orig_x0_after_ptrace as __maybe_unused", flush=True)
+        print("  -> Marked update_syscall_orig_x0_after_ptrace as __maybe_unused")
 
 fair_c = "kernel/sched/fair.c"
 if os.path.exists(fair_c) and git_exists("v6.12.119:kernel/sched/fair.c") and git_exists("v6.12.120:kernel/sched/fair.c"):
@@ -590,7 +580,7 @@ if os.path.exists(fair_c) and git_exists("v6.12.119:kernel/sched/fair.c") and gi
                 if a_cur != -1 and a_120 != -1 and a_cur < buddy_cur and a_120 < buddy_120:
                     cur_lines = cur_lines[:a_cur] + lines_120[a_120:buddy_120] + cur_lines[buddy_cur:]
                     repaired = True
-                    print(f"  -> Repaired pick_next_task_fair in kernel/sched/fair.c (anchor: {stripped})", flush=True)
+                    print(f"  -> Repaired pick_next_task_fair in kernel/sched/fair.c (anchor: {stripped})")
                     break
 
         if not repaired and buddy_cur != -1 and buddy_120 != -1:
@@ -603,7 +593,7 @@ if os.path.exists(fair_c) and git_exists("v6.12.119:kernel/sched/fair.c") and gi
             if p_cur != -1 and p_120 != -1:
                 cur_lines = cur_lines[:p_cur] + lines_120[p_120:buddy_120] + cur_lines[buddy_cur:]
                 repaired = True
-                print("  -> Replaced pick_next_task_fair in kernel/sched/fair.c with clean v6.12.120", flush=True)
+                print("  -> Replaced pick_next_task_fair in kernel/sched/fair.c with clean v6.12.120")
 
         if repaired:
             with open(fair_c, "w", encoding="utf-8") as f:
@@ -1184,7 +1174,6 @@ main() {
 }
 
 parse_args "$@"
-mkdir -p "${WORKSPACE}/out"
 : > "$FULL_LOG"
-trap 'extract_errors_on_exit' EXIT
-main "$@" 2>&1 | stdbuf -o0 -e0 tee -a "$FULL_LOG"
+trap 'save_error_report_on_exit' EXIT
+main "$@" 2>&1 | tee "$FULL_LOG"
