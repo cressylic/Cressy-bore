@@ -437,24 +437,6 @@ def git_exists(rev_path):
     ).returncode == 0
 
 PURE_120_FILES = [
-    "drivers/gpu/drm/panthor/panthor_gpu.c",
-    "drivers/md/dm-integrity.c",
-    "drivers/media/rc/rc-main.c",
-    "drivers/net/ethernet/stmicro/stmmac/stmmac_main.c",
-    "drivers/net/ppp/pppoe.c",
-    "drivers/net/team/team_core.c",
-    "drivers/net/wireless/ath/ath12k/mac.c",
-    "drivers/net/wireless/mediatek/mt76/mt7925/mac.c",
-    "drivers/net/wireless/mediatek/mt76/mt7996/regs.h",
-    "drivers/net/wireless/realtek/rtl8xxxu/core.c",
-    "drivers/nvme/host/tcp.c",
-    "drivers/ptp/ptp_vclock.c",
-    "drivers/usb/dwc3/gadget.c",
-    "drivers/usb/host/xhci.c",
-    "drivers/usb/typec/ucsi/ucsi.c",
-    "drivers/vdpa/vdpa_sim/vdpa_sim.c",
-    "drivers/vhost/scsi.c",
-    "drivers/vhost/vdpa.c",
     "fs/afs/rxrpc.c",
     "fs/btrfs/zoned.c",
     "fs/fs-writeback.c",
@@ -463,25 +445,12 @@ PURE_120_FILES = [
     "include/linux/bpf_verifier.h",
     "include/linux/io_uring.h",
     "include/linux/io_uring_types.h",
-    "include/linux/ppp_channel.h",
     "include/linux/userfaultfd_k.h",
-    "include/net/gso.h",
     "include/trace/events/io_uring.h",
     "include/uapi/linux/io_uring.h",
     "kernel/bpf/stackmap.c",
     "kernel/bpf/verifier.c",
     "mm/backing-dev.c",
-    "net/bluetooth/hci_event.c",
-    "net/bluetooth/hci_sync.c",
-    "net/bluetooth/l2cap_core.c",
-    "net/core/lwt_bpf.c",
-    "net/mac80211/link.c",
-    "net/rxrpc/sendmsg.c",
-    "net/sched/act_ife.c",
-    "net/tls/tls_sw.c",
-    "net/unix/garbage.c",
-    "net/wireless/nl80211.c",
-    "sound/drivers/aloop.c",
     "tools/include/nolibc/types.h",
 ]
 
@@ -517,50 +486,88 @@ for path in io_uring_all:
 
 print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
 
+def resolve_on_gki_base(path):
+    if not os.path.exists(path):
+        return False
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        lines = f.readlines()
+    if not any(l.startswith("<<<<<<<") for l in lines):
+        return False
+    out_lines = []
+    state = "normal"
+    for l in lines:
+        if l.startswith("<<<<<<<"):
+            state = "ours"
+        elif l.startswith("=======") and state == "ours":
+            state = "theirs"
+        elif l.startswith(">>>>>>>") and state in ("ours", "theirs"):
+            state = "normal"
+        elif state in ("normal", "ours"):
+            out_lines.append(l)
+    ours_text = "".join(out_lines)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(ours_text)
+    if git_exists(f"v6.12.119:{path}") and git_exists(f"v6.12.120:{path}"):
+        diff_bytes = subprocess.check_output(
+            ["git", "diff", "v6.12.119", "v6.12.120", "--", path]
+        )
+        if diff_bytes:
+            res = subprocess.run(
+                ["git", "apply", "--3way"],
+                input=diff_bytes,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                post_text = f.read()
+            if res.returncode != 0 or "<<<<<<<" in post_text:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(ours_text)
+    return True
+
 GKI_BASE_WITH_120_DIFF_FILES = [
     "block/blk-mq.c",
+    "drivers/gpu/drm/panthor/panthor_gpu.c",
+    "drivers/md/dm-integrity.c",
+    "drivers/media/rc/rc-main.c",
+    "drivers/net/ethernet/stmicro/stmmac/stmmac_main.c",
+    "drivers/net/ppp/pppoe.c",
+    "drivers/net/team/team_core.c",
+    "drivers/net/wireless/ath/ath12k/mac.c",
+    "drivers/net/wireless/mediatek/mt76/mt7925/mac.c",
+    "drivers/net/wireless/mediatek/mt76/mt7996/regs.h",
+    "drivers/net/wireless/realtek/rtl8xxxu/core.c",
+    "drivers/nvme/host/tcp.c",
+    "drivers/ptp/ptp_vclock.c",
+    "drivers/usb/dwc3/gadget.c",
+    "drivers/usb/host/xhci.c",
+    "drivers/usb/typec/ucsi/ucsi.c",
+    "drivers/vdpa/vdpa_sim/vdpa_sim.c",
+    "drivers/vhost/scsi.c",
+    "drivers/vhost/vdpa.c",
+    "include/linux/ppp_channel.h",
+    "include/net/gso.h",
+    "net/bluetooth/hci_event.c",
+    "net/bluetooth/hci_sync.c",
+    "net/bluetooth/l2cap_core.c",
+    "net/core/lwt_bpf.c",
     "net/ipv4/inet_connection_sock.c",
+    "net/mac80211/link.c",
     "net/netfilter/nf_conntrack_helper.c",
     "net/netfilter/nf_flow_table_core.c",
     "net/netfilter/nf_tables_api.c",
     "net/netfilter/nft_ct.c",
+    "net/rxrpc/sendmsg.c",
+    "net/sched/act_ife.c",
+    "net/tls/tls_sw.c",
+    "net/unix/garbage.c",
+    "net/wireless/nl80211.c",
+    "sound/drivers/aloop.c",
 ]
 
 resolved_gki_files = 0
 for path in GKI_BASE_WITH_120_DIFF_FILES:
-    if not os.path.exists(path):
-        continue
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        lines = f.readlines()
-    if any(l.startswith("<<<<<<<") for l in lines):
-        out_lines = []
-        state = "normal"
-        for l in lines:
-            if l.startswith("<<<<<<<"):
-                state = "ours"
-            elif l.startswith("=======") and state == "ours":
-                state = "theirs"
-            elif l.startswith(">>>>>>>") and state in ("ours", "theirs"):
-                state = "normal"
-            elif state in ("normal", "ours"):
-                out_lines.append(l)
-        ours_text = "".join(out_lines)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(ours_text)
-        if git_exists(f"v6.12.119:{path}") and git_exists(f"v6.12.120:{path}"):
-            diff_bytes = subprocess.check_output(
-                ["git", "diff", "v6.12.119", "v6.12.120", "--", path]
-            )
-            if diff_bytes:
-                res = subprocess.run(
-                    ["git", "apply", "--3way"],
-                    input=diff_bytes,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                if res.returncode != 0:
-                    with open(path, "w", encoding="utf-8") as f:
-                        f.write(ours_text)
+    if resolve_on_gki_base(path):
         resolved_gki_files += 1
 
 if resolved_gki_files:
@@ -1067,6 +1074,20 @@ if os.path.exists(fair_c) and git_exists("v6.12.120:kernel/sched/fair.c"):
             if "dl_server_update_idle_time" in f.read():
                 print("ERROR: dl_server_update_idle_time still present in kernel/sched/fair.c", file=sys.stderr)
                 sys.exit(1)
+
+remaining_resolved = 0
+for root, dirs, files in os.walk("."):
+    if ".git" in dirs:
+        dirs.remove(".git")
+    for fn in files:
+        fp = os.path.join(root, fn)
+        if fp.startswith("./"):
+            fp = fp[2:]
+        if resolve_on_gki_base(fp):
+            remaining_resolved += 1
+
+if remaining_resolved:
+    print(f"  -> Resolved {remaining_resolved} remaining conflicted file(s) on GKI 6.12.38 base")
 PY
 
   local glibc_version
