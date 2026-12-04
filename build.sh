@@ -426,12 +426,27 @@ apply_kernel_fixes() {
   fi
 
   if ! git rev-parse -q --verify "refs/tags/aosp-gki-base" >/dev/null 2>&1; then
+    local gki_rev=""
+    if [[ -f "${KERNEL_DIR}/.repo/manifests/default.xml" ]]; then
+      gki_rev=$(python3 -c '
+import xml.etree.ElementTree as ET, sys
+tree = ET.parse(sys.argv[1])
+for proj in tree.findall(".//project"):
+    if proj.get("path") == "common" or proj.get("name") == "kernel/common":
+        print(proj.get("revision", ""))
+        break
+' "${KERNEL_DIR}/.repo/manifests/default.xml" 2>/dev/null || true)
+    fi
     local gki_branch="${ANDROID_VERSION}-${KERNEL_VERSION}-${OS_PATCH_LEVEL}"
-    git fetch --no-tags --depth=1 https://android.googlesource.com/kernel/common \
-      "refs/heads/deprecated/${gki_branch}:refs/tags/aosp-gki-base" 2>/dev/null \
-    || git fetch --no-tags --depth=1 https://android.googlesource.com/kernel/common \
-      "refs/heads/${gki_branch}:refs/tags/aosp-gki-base" 2>/dev/null \
-    || true
+    local cand_ref
+    for cand_ref in "$gki_rev" "refs/heads/deprecated/${gki_branch}" "refs/heads/${gki_branch}"; do
+      [[ -n "$cand_ref" ]] || continue
+      if git fetch --no-tags --depth=1 https://android.googlesource.com/kernel/common \
+          "${cand_ref}:refs/tags/aosp-gki-base" 2>/dev/null; then
+        echo "  -> Fetched AOSP GKI base (${cand_ref})"
+        break
+      fi
+    done
   fi
 
   python3 - << 'PY'
@@ -566,20 +581,8 @@ for path in AOSP_GKI_RESTORE_FILES:
         apply_120_incremental_diff(path, base_text)
         restored_aosp += 1
 
-if os.path.exists("net/ipv4/inet_connection_sock.c") and git_exists("v6.12.38:net/ipv4/inet_connection_sock.c"):
-    icsk_txt = open("net/ipv4/inet_connection_sock.c", "r", encoding="utf-8", errors="replace").read()
-    if "struct inet_bind2_bucket *tb2" not in icsk_txt:
-        with open("net/ipv4/inet_connection_sock.c", "wb") as f:
-            f.write(git_blob("v6.12.38:net/ipv4/inet_connection_sock.c"))
-
-if os.path.exists("drivers/usb/dwc3/gadget.c") and git_exists("v6.12.38:drivers/usb/dwc3/gadget.c"):
-    dwc_txt = open("drivers/usb/dwc3/gadget.c", "r", encoding="utf-8", errors="replace").read()
-    if "err_state" in dwc_txt:
-        with open("drivers/usb/dwc3/gadget.c", "wb") as f:
-            f.write(git_blob("v6.12.38:drivers/usb/dwc3/gadget.c"))
-
 if restored_aosp:
-    print(f"  -> Restored {restored_aosp} pre-merged file(s) from GKI 6.12.38 base")
+    print(f"  -> Restored {restored_aosp} pre-merged file(s) from AOSP GKI base")
 
 GKI_BASE_WITH_120_DIFF_FILES = [
     "block/blk-mq.c",
