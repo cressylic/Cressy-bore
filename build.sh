@@ -437,6 +437,7 @@ def git_exists(rev_path):
     ).returncode == 0
 
 PURE_120_FILES = [
+    "block/blk-merge.c",
     "block/blk-mq.c",
     "drivers/gpu/drm/panthor/panthor_gpu.c",
     "drivers/md/dm-integrity.c",
@@ -523,23 +524,43 @@ for path in io_uring_all:
                 f.write(data)
             restored += 1
 
+blk_mq_h = "include/linux/blk-mq.h"
+if os.path.exists(blk_mq_h) and os.path.isdir("block"):
+    bmq_src = open(blk_mq_h, "r", encoding="utf-8", errors="replace").read()
+    if "ioprio" not in bmq_src or "write_hint" not in bmq_src:
+        for fn in sorted(os.listdir("block")):
+            if not fn.endswith(".c") or fn.startswith("blk-crypto"):
+                continue
+            fp = os.path.join("block", fn)
+            rev = f"v6.12.120:{fp}"
+            if not os.path.isfile(fp) or not git_exists(rev):
+                continue
+            f_src = open(fp, "r", encoding="utf-8", errors="replace").read()
+            if re.search(r'(?:rq|req|next)->(?:ioprio|write_hint)\b', f_src):
+                data = git_blob(rev)
+                with open(fp, "wb") as f:
+                    f.write(data)
+                restored += 1
+
 print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
 
 stackmap_c = "kernel/bpf/stackmap.c"
 bpf_h = "include/linux/bpf.h"
+mmap_work_h = "kernel/bpf/mmap_unlock_work.h"
 perf_h = "include/linux/perf_event.h"
 if os.path.exists(stackmap_c) and os.path.exists(bpf_h):
     with open(stackmap_c, "r", encoding="utf-8", errors="replace") as f:
         sm_src = f.read()
     with open(bpf_h, "r", encoding="utf-8", errors="replace") as f:
         bpf_src = f.read()
+    mw_src = open(mmap_work_h, "r", encoding="utf-8", errors="replace").read() if os.path.exists(mmap_work_h) else ""
     perf_src = open(perf_h, "r", encoding="utf-8", errors="replace").read() if os.path.exists(perf_h) else ""
 
     orig_sm_src = sm_src
-    if "bpf_mmap_unlock_guard_get(" in sm_src and "bpf_mmap_unlock_guard_get" not in bpf_src:
-        if "bpf_mmap_unlock_get_irq_work" in bpf_src:
+    if "bpf_mmap_unlock_guard_get(" in sm_src and "bpf_mmap_unlock_guard_get" not in bpf_src and "bpf_mmap_unlock_guard_get" not in mw_src:
+        if "bpf_mmap_unlock_get_irq_work" in bpf_src or "bpf_mmap_unlock_get_irq_work" in mw_src:
             guard_compat = (
-                "static inline struct mmap_unlock_irq_work *bpf_mmap_unlock_guard_get(void)\n"
+                "\nstatic inline struct mmap_unlock_irq_work *bpf_mmap_unlock_guard_get(void)\n"
                 "{\n"
                 "\tstruct mmap_unlock_irq_work *work = NULL;\n\n"
                 "\tbpf_mmap_unlock_get_irq_work(&work);\n"
@@ -549,21 +570,25 @@ if os.path.exists(stackmap_c) and os.path.exists(bpf_h):
                 "{\n"
                 "\tif (work)\n"
                 "\t\tirq_work_queue(&work->irq_work);\n"
-                "}\n\n"
+                "}\n"
             )
         else:
             guard_compat = (
-                "static inline struct mmap_unlock_irq_work *bpf_mmap_unlock_guard_get(void)\n"
+                "\nstatic inline struct mmap_unlock_irq_work *bpf_mmap_unlock_guard_get(void)\n"
                 "{\n"
                 "\treturn NULL;\n"
                 "}\n\n"
                 "static inline void bpf_mmap_unlock_guard_put(struct mmap_unlock_irq_work *work)\n"
                 "{\n"
                 "\t(void)work;\n"
-                "}\n\n"
+                "}\n"
             )
-        if "static void do_up_read(" in sm_src:
-            sm_src = sm_src.replace("static void do_up_read(", guard_compat + "static void do_up_read(", 1)
+        includes = list(re.finditer(r'^#include\s+[<"][^>"]+[>"]\s*$', sm_src, flags=re.MULTILINE))
+        if includes:
+            ins_pos = includes[-1].end()
+            sm_src = sm_src[:ins_pos] + "\n" + guard_compat + sm_src[ins_pos:]
+        else:
+            sm_src = guard_compat + "\n" + sm_src
 
     if "u32 init_nr" in perf_src and "get_perf_callchain(regs, kernel," in sm_src:
         sm_src = sm_src.replace("get_perf_callchain(regs, kernel,", "get_perf_callchain(regs, 0, kernel,")
