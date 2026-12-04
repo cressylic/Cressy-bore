@@ -7,6 +7,7 @@
 # Usage: ./build.sh --target <6.12|6.12-susfs> [options]
 
 set -euo pipefail
+export PYTHONUNBUFFERED=1
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -34,26 +35,21 @@ readonly ERROR_TXT="${WORKSPACE}/out/build-errors.txt"
 readonly ERROR_TXT_TMP="/tmp/build-errors.txt"
 
 # ---------------------------------------------------------------------------
-# Auto capture log & extract errors on failure
+# Auto extract errors on failure (runs after tee flushes full log)
 # ---------------------------------------------------------------------------
-
-mkdir -p "${WORKSPACE}/out"
-: > "$FULL_LOG"
-exec 3>&1 4>&2
-exec > >(tee -a "$FULL_LOG") 2>&1
 
 extract_errors_on_exit() {
   local exit_code=$?
   set +e
-  exec 1>&3 2>&4
-  sleep 1
 
   if (( exit_code == 0 )); then
     rm -f "$ERROR_TXT" "$ERROR_TXT_TMP"
     return 0
   fi
 
+  [[ -f "$FULL_LOG" ]] || return 0
   mkdir -p "${WORKSPACE}/out"
+
   python3 - "$FULL_LOG" "$ERROR_TXT" "$exit_code" << 'PY'
 import re, sys
 
@@ -100,17 +96,16 @@ with open(out_path, 'w', encoding='utf-8') as out:
         out.write("=== 40 BARIS TERAKHIR LOG ===\n")
         out.write('\n'.join(raw_lines[-40:]) + '\n')
 
-print(f"\n==================== RINGKASAN ERROR ({out_path}) ====================")
+print(f"\n==================== RINGKASAN ERROR ({out_path}) ====================", flush=True)
 with open(out_path, 'r', encoding='utf-8') as out:
     lines = out.readlines()
-print(''.join(lines[:100]))
+print(''.join(lines[:100]), end='', flush=True)
 if len(lines) > 100:
-    print(f"... ({len(lines) - 100} baris lainnya tersimpan di {out_path}) ...")
-print("==========================================================================")
+    print(f"... ({len(lines) - 100} baris lainnya tersimpan di {out_path}) ...", flush=True)
+print("==========================================================================", flush=True)
 PY
   cp -f "$ERROR_TXT" "$ERROR_TXT_TMP" 2>/dev/null || true
 }
-trap 'extract_errors_on_exit' EXIT
 
 # ---------------------------------------------------------------------------
 # CLI parsing
@@ -422,119 +417,199 @@ extract_sublevel_and_name() {
 }
 
 # ---------------------------------------------------------------------------
-# Stage: toolchain / Makefile / merge fixes
+# Stage: complete 3-way merge & toolchain fixes (all subsystems in one pass)
 # ---------------------------------------------------------------------------
 
 apply_kernel_fixes() {
-  log "Applying kernel fixes"
+  log "Applying complete 3-way merge & kernel fixes"
   cd "${KERNEL_DIR}/common"
 
-  # Fix 1: ensure MIRRED_NEST_LIMIT is available in include/linux/netdevice_xmit.h
-  local xmit_hdr="include/linux/netdevice_xmit.h"
-  if [[ -f "$xmit_hdr" ]] && grep -q "MIRRED_NEST_LIMIT" "$xmit_hdr"; then
-    if ! grep -q "#define MIRRED_NEST_LIMIT" "$xmit_hdr" && ! grep -q "sch_generic\.h" "$xmit_hdr"; then
-      python3 - "$xmit_hdr" << 'PY'
-import sys
-
-p = sys.argv[1]
-with open(p, "r", encoding="utf-8", errors="replace") as f:
-    src = f.read()
-
-guard = """#ifndef MIRRED_NEST_LIMIT
-#define MIRRED_NEST_LIMIT 4
-#endif
-"""
-if "#include <linux/types.h>" in src:
-    src = src.replace("#include <linux/types.h>\n", "#include <linux/types.h>\n\n" + guard, 1)
-else:
-    src = guard + "\n" + src
-
-with open(p, "w", encoding="utf-8") as f:
-    f.write(src)
-PY
-      echo "  -> Fixed missing MIRRED_NEST_LIMIT in ${xmit_hdr}"
-    fi
+  if ! git rev-parse -q --verify "refs/tags/v6.12.120" >/dev/null 2>&1; then
+    git remote remove linux-stable 2>/dev/null || true
+    git remote add linux-stable https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
+    git fetch --no-tags --depth=1 linux-stable \
+      "refs/tags/v6.12.119:refs/tags/v6.12.119" \
+      "refs/tags/v6.12.120:refs/tags/v6.12.120"
   fi
 
-  # Fix 2: ensure inode_lock_killable is declared in include/linux/fs.h
-  local fs_hdr="include/linux/fs.h"
-  if [[ -f "$fs_hdr" ]] && ! grep -q "inode_lock_killable" "$fs_hdr"; then
-    python3 - "$fs_hdr" << 'PY'
-import sys
+  python3 - << 'PY'
+import os, subprocess
 
-p = sys.argv[1]
-with open(p, "r", encoding="utf-8", errors="replace") as f:
-    src = f.read()
+def git_blob(rev_path):
+    return subprocess.check_output(["git", "cat-file", "blob", rev_path])
 
-needle = "static inline void inode_lock(struct inode *inode)"
-idx = src.find(needle)
-if idx != -1:
-    end_brace = src.find("}", idx)
-    if end_brace != -1:
-        helper = "\n\nstatic inline int inode_lock_killable(struct inode *inode)\n{\n\treturn down_write_killable(&inode->i_rwsem);\n}"
-        src = src[:end_brace + 1] + helper + src[end_brace + 1:]
-        with open(p, "w", encoding="utf-8") as f:
+def git_exists(rev_path):
+    return subprocess.run(
+        ["git", "cat-file", "-e", rev_path],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    ).returncode == 0
+
+PURE_120_FILES = [
+    "block/blk-mq.c",
+    "drivers/gpu/drm/panthor/panthor_gpu.c",
+    "drivers/md/dm-integrity.c",
+    "drivers/media/rc/rc-main.c",
+    "drivers/net/ethernet/stmicro/stmmac/stmmac_main.c",
+    "drivers/net/ppp/pppoe.c",
+    "drivers/net/team/team_core.c",
+    "drivers/net/wireless/ath/ath12k/mac.c",
+    "drivers/net/wireless/mediatek/mt76/mt7925/mac.c",
+    "drivers/net/wireless/mediatek/mt76/mt7996/regs.h",
+    "drivers/net/wireless/realtek/rtl8xxxu/core.c",
+    "drivers/nvme/host/tcp.c",
+    "drivers/ptp/ptp_vclock.c",
+    "drivers/usb/dwc3/gadget.c",
+    "drivers/usb/host/xhci.c",
+    "drivers/usb/typec/ucsi/ucsi.c",
+    "drivers/vdpa/vdpa_sim/vdpa_sim.c",
+    "drivers/vhost/scsi.c",
+    "drivers/vhost/vdpa.c",
+    "fs/afs/rxrpc.c",
+    "fs/btrfs/zoned.c",
+    "fs/fs-writeback.c",
+    "fs/smb/client/smb2pdu.c",
+    "fs/smb/server/smb2pdu.c",
+    "fs/smb/server/vfs_cache.c",
+    "fs/userfaultfd.c",
+    "include/linux/blk-mq.h",
+    "include/linux/ppp_channel.h",
+    "include/net/gso.h",
+    "io_uring/io-wq.c",
+    "io_uring/io_uring.c",
+    "io_uring/kbuf.c",
+    "io_uring/napi.c",
+    "io_uring/rw.c",
+    "kernel/bpf/stackmap.c",
+    "kernel/bpf/verifier.c",
+    "net/bluetooth/hci_event.c",
+    "net/bluetooth/hci_sync.c",
+    "net/bluetooth/l2cap_core.c",
+    "net/core/lwt_bpf.c",
+    "net/ipv4/inet_connection_sock.c",
+    "net/mac80211/link.c",
+    "net/netfilter/nf_conntrack_helper.c",
+    "net/netfilter/nf_flow_table_core.c",
+    "net/netfilter/nf_tables_api.c",
+    "net/netfilter/nft_ct.c",
+    "net/rxrpc/sendmsg.c",
+    "net/sched/act_ife.c",
+    "net/tls/tls_sw.c",
+    "net/unix/garbage.c",
+    "net/wireless/nl80211.c",
+    "sound/drivers/aloop.c",
+    "tools/include/nolibc/types.h",
+]
+
+restored = 0
+for path in PURE_120_FILES:
+    rev = f"v6.12.120:{path}"
+    if os.path.exists(path) and git_exists(rev):
+        data = git_blob(rev)
+        with open(path, "rb") as f:
+            cur = f.read()
+        if cur != data:
+            with open(path, "wb") as f:
+                f.write(data)
+            restored += 1
+print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly", flush=True)
+
+xmit_hdr = "include/linux/netdevice_xmit.h"
+if os.path.exists(xmit_hdr):
+    with open(xmit_hdr, "r", encoding="utf-8", errors="replace") as f:
+        src = f.read()
+    if "MIRRED_NEST_LIMIT" in src and "#define MIRRED_NEST_LIMIT" not in src and "sch_generic.h" not in src:
+        guard = "#ifndef MIRRED_NEST_LIMIT\n#define MIRRED_NEST_LIMIT 4\n#endif\n"
+        if "#include <linux/types.h>\n" in src:
+            src = src.replace("#include <linux/types.h>\n", "#include <linux/types.h>\n\n" + guard, 1)
+        else:
+            src = guard + "\n" + src
+        with open(xmit_hdr, "w", encoding="utf-8") as f:
             f.write(src)
-        print("  -> Added inode_lock_killable to include/linux/fs.h")
+        print("  -> Added MIRRED_NEST_LIMIT to include/linux/netdevice_xmit.h", flush=True)
+
+fs_hdr = "include/linux/fs.h"
+if os.path.exists(fs_hdr):
+    with open(fs_hdr, "r", encoding="utf-8", errors="replace") as f:
+        src = f.read()
+    needle = "static inline void inode_lock(struct inode *inode)"
+    idx = src.find(needle)
+    if idx != -1:
+        end_brace = src.find("}", idx)
+        if end_brace != -1:
+            additions = ""
+            if "inode_lock_killable(" not in src:
+                additions += "\n\nstatic inline int inode_lock_killable(struct inode *inode)\n{\n\treturn down_write_killable(&inode->i_rwsem);\n}"
+            if "inode_lock_shared_killable(" not in src:
+                additions += "\n\nstatic inline int inode_lock_shared_killable(struct inode *inode)\n{\n\treturn down_read_killable(&inode->i_rwsem);\n}"
+            if additions:
+                src = src[:end_brace + 1] + additions + src[end_brace + 1:]
+                with open(fs_hdr, "w", encoding="utf-8") as f:
+                    f.write(src)
+                print("  -> Added killable inode_lock helpers to include/linux/fs.h", flush=True)
+
+ptrace_c = "arch/arm64/kernel/ptrace.c"
+if os.path.exists(ptrace_c):
+    with open(ptrace_c, "r", encoding="utf-8", errors="replace") as f:
+        src = f.read()
+    old_fn = "static void update_syscall_orig_x0_after_ptrace("
+    new_fn = "static void __maybe_unused update_syscall_orig_x0_after_ptrace("
+    if old_fn in src:
+        src = src.replace(old_fn, new_fn, 1)
+        with open(ptrace_c, "w", encoding="utf-8") as f:
+            f.write(src)
+        print("  -> Marked update_syscall_orig_x0_after_ptrace as __maybe_unused", flush=True)
+
+fair_c = "kernel/sched/fair.c"
+if os.path.exists(fair_c) and git_exists("v6.12.119:kernel/sched/fair.c") and git_exists("v6.12.120:kernel/sched/fair.c"):
+    with open(fair_c, "r", encoding="utf-8", errors="replace") as f:
+        cur_lines = f.readlines()
+    if any("dl_server_update_idle_time" in l for l in cur_lines):
+        lines_119 = git_blob("v6.12.119:kernel/sched/fair.c").decode("utf-8", "replace").splitlines(keepends=True)
+        lines_120 = git_blob("v6.12.120:kernel/sched/fair.c").decode("utf-8", "replace").splitlines(keepends=True)
+
+        def find_idx(lines, substr, start=0):
+            for i in range(start, len(lines)):
+                if substr in lines[i]:
+                    return i
+            return -1
+
+        buddy_cur = find_idx(cur_lines, "static void set_next_buddy(struct sched_entity *se);")
+        buddy_119 = find_idx(lines_119, "static void set_next_buddy(struct sched_entity *se);")
+        buddy_120 = find_idx(lines_120, "static void set_next_buddy(struct sched_entity *se);")
+        idle_119 = find_idx(lines_119, "dl_server_update_idle_time")
+
+        repaired = False
+        if idle_119 != -1 and buddy_119 != -1 and buddy_120 != -1 and buddy_cur != -1:
+            for back in range(1, 50):
+                cand = lines_119[idle_119 - back]
+                stripped = cand.strip()
+                if not stripped or stripped in ("{", "}", "else", "else {", "return NULL;", "return p;"):
+                    continue
+                a_cur = find_idx(cur_lines, cand, max(0, buddy_cur - 150))
+                a_120 = find_idx(lines_120, cand, max(0, buddy_120 - 150))
+                if a_cur != -1 and a_120 != -1 and a_cur < buddy_cur and a_120 < buddy_120:
+                    cur_lines = cur_lines[:a_cur] + lines_120[a_120:buddy_120] + cur_lines[buddy_cur:]
+                    repaired = True
+                    print(f"  -> Repaired pick_next_task_fair in kernel/sched/fair.c (anchor: {stripped})", flush=True)
+                    break
+
+        if not repaired and buddy_cur != -1 and buddy_120 != -1:
+            p_cur = find_idx(cur_lines, "pick_next_task_fair(struct rq *rq")
+            p_120 = find_idx(lines_120, "pick_next_task_fair(struct rq *rq")
+            if p_cur > 0 and "struct task_struct" in cur_lines[p_cur - 1]:
+                p_cur -= 1
+            if p_120 > 0 and "struct task_struct" in lines_120[p_120 - 1]:
+                p_120 -= 1
+            if p_cur != -1 and p_120 != -1:
+                cur_lines = cur_lines[:p_cur] + lines_120[p_120:buddy_120] + cur_lines[buddy_cur:]
+                repaired = True
+                print("  -> Replaced pick_next_task_fair in kernel/sched/fair.c with clean v6.12.120", flush=True)
+
+        if repaired:
+            with open(fair_c, "w", encoding="utf-8") as f:
+                f.writelines(cur_lines)
 PY
-  fi
 
-  # Fix 3: silence unused-function error in arch/arm64/kernel/ptrace.c
-  local ptrace_c="arch/arm64/kernel/ptrace.c"
-  if [[ -f "$ptrace_c" ]] && grep -q "static void update_syscall_orig_x0_after_ptrace(" "$ptrace_c"; then
-    sed -i 's/static void update_syscall_orig_x0_after_ptrace(/static void __maybe_unused update_syscall_orig_x0_after_ptrace(/' "$ptrace_c"
-    echo "  -> Marked update_syscall_orig_x0_after_ptrace as __maybe_unused"
-  fi
-
-  # Fix 4: repair broken 3-way merge hunk around dl_server_update_idle_time in kernel/sched/fair.c
-  local fair_c="kernel/sched/fair.c"
-  if [[ -f "$fair_c" ]] && grep -q "dl_server_update_idle_time" "$fair_c"; then
-    local upstream_fair="/tmp/fair-v6.12.120.c"
-    if curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/kernel/sched/fair.c?h=v6.12.120" -o "$upstream_fair"; then
-      if ! grep -q "CONFIG_SCHED_BORE" "$fair_c"; then
-        cp -f "$upstream_fair" "$fair_c"
-        echo "  -> Replaced kernel/sched/fair.c with clean v6.12.120 version"
-      else
-        python3 - "$fair_c" "$upstream_fair" << 'PY'
-import sys
-
-cur_path, up_path = sys.argv[1], sys.argv[2]
-with open(cur_path, "r", encoding="utf-8", errors="replace") as f:
-    cur_lines = f.readlines()
-with open(up_path, "r", encoding="utf-8", errors="replace") as f:
-    up_lines = f.readlines()
-
-def find_func_span(lines, marker):
-    hit = next((i for i, l in enumerate(lines) if marker in l), -1)
-    if hit == -1:
-        return None
-    start = hit
-    while start > 0:
-        s = lines[start]
-        if s and not s[0].isspace() and not s.startswith(("/*", " *", "//", "#")) and "(" in s:
-            break
-        start -= 1
-    end = hit
-    while end < len(lines):
-        if "static void set_next_buddy(" in lines[end]:
-            break
-        end += 1
-    return (start, end)
-
-cur_span = find_func_span(cur_lines, "dl_server_update_idle_time")
-up_span = find_func_span(up_lines, "dl_server_update_idle(")
-if cur_span and up_span:
-    new_lines = cur_lines[:cur_span[0]] + up_lines[up_span[0]:up_span[1]] + cur_lines[cur_span[1]:]
-    with open(cur_path, "w", encoding="utf-8") as f:
-        f.writelines(new_lines)
-    print("  -> Patched dl_server_update_idle block in kernel/sched/fair.c")
-PY
-      fi
-      rm -f "$upstream_fair"
-    fi
-  fi
-
-  # Fix 5: resolve_btfids Makefile for newer glibc
   local glibc_version
   glibc_version="$(ldd --version 2>/dev/null | head -n1 | awk '{print $NF}')"
 
@@ -1070,7 +1145,6 @@ package_output() {
 # ---------------------------------------------------------------------------
 
 main() {
-  parse_args "$@"
   resolve_custom_branch
 
   echo "============================================================"
@@ -1109,4 +1183,8 @@ main() {
   echo "============================================================"
 }
 
-main "$@"
+parse_args "$@"
+mkdir -p "${WORKSPACE}/out"
+: > "$FULL_LOG"
+trap 'extract_errors_on_exit' EXIT
+main "$@" 2>&1 | stdbuf -o0 -e0 tee -a "$FULL_LOG"
