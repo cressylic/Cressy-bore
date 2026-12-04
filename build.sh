@@ -424,6 +424,12 @@ apply_kernel_fixes() {
       "refs/tags/v6.12.120:refs/tags/v6.12.120"
   fi
 
+  if ! git rev-parse -q --verify "refs/tags/aosp-gki-base" >/dev/null 2>&1; then
+    local gki_branch="${ANDROID_VERSION}-${KERNEL_VERSION}-${OS_PATCH_LEVEL}"
+    git fetch --no-tags --depth=1 https://android.googlesource.com/kernel/common \
+      "refs/heads/${gki_branch}:refs/tags/aosp-gki-base"
+  fi
+
   python3 - << 'PY'
 import os, re, subprocess, sys
 
@@ -486,6 +492,24 @@ for path in io_uring_all:
 
 print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
 
+def apply_120_incremental_diff(path, base_text):
+    if git_exists(f"v6.12.119:{path}") and git_exists(f"v6.12.120:{path}"):
+        diff_bytes = subprocess.check_output(
+            ["git", "diff", "v6.12.119", "v6.12.120", "--", path]
+        )
+        if diff_bytes:
+            res = subprocess.run(
+                ["git", "apply", "--3way"],
+                input=diff_bytes,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                post_text = f.read()
+            if res.returncode != 0 or "<<<<<<<" in post_text:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(base_text)
+
 def resolve_on_gki_base(path):
     if not os.path.exists(path):
         return False
@@ -507,23 +531,25 @@ def resolve_on_gki_base(path):
     ours_text = "".join(out_lines)
     with open(path, "w", encoding="utf-8") as f:
         f.write(ours_text)
-    if git_exists(f"v6.12.119:{path}") and git_exists(f"v6.12.120:{path}"):
-        diff_bytes = subprocess.check_output(
-            ["git", "diff", "v6.12.119", "v6.12.120", "--", path]
-        )
-        if diff_bytes:
-            res = subprocess.run(
-                ["git", "apply", "--3way"],
-                input=diff_bytes,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            with open(path, "r", encoding="utf-8", errors="replace") as f:
-                post_text = f.read()
-            if res.returncode != 0 or "<<<<<<<" in post_text:
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(ours_text)
+    apply_120_incremental_diff(path, ours_text)
     return True
+
+AOSP_GKI_RESTORE_FILES = [
+    "net/ipv4/inet_connection_sock.c",
+]
+
+restored_aosp = 0
+for path in AOSP_GKI_RESTORE_FILES:
+    rev = f"aosp-gki-base:{path}"
+    if os.path.exists(path) and git_exists(rev):
+        base_text = git_blob(rev).decode("utf-8", "replace")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(base_text)
+        apply_120_incremental_diff(path, base_text)
+        restored_aosp += 1
+
+if restored_aosp:
+    print(f"  -> Restored {restored_aosp} pre-merged file(s) from AOSP GKI 6.12.38 base")
 
 GKI_BASE_WITH_120_DIFF_FILES = [
     "block/blk-mq.c",
@@ -573,6 +599,23 @@ for path in GKI_BASE_WITH_120_DIFF_FILES:
 if resolved_gki_files:
     print(f"  -> Resolved {resolved_gki_files} GKI-sensitive files on GKI 6.12.38 base")
 
+nf_exp_h = "include/net/netfilter/nf_conntrack_expect.h"
+if os.path.exists(nf_exp_h):
+    with open(nf_exp_h, "r", encoding="utf-8", errors="replace") as f:
+        nf_src = f.read()
+    if "assign_helper" not in nf_src:
+        new_nf_src, n_sub = re.subn(
+            r'(^[ \t]*(?:const\s+)?struct\s+nf_conntrack_helper\s+(?:__rcu\s+)?\*helper;\s*\n)',
+            r'\1\tconst struct nf_conntrack_helper __rcu *assign_helper;\n',
+            nf_src,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if n_sub:
+            with open(nf_exp_h, "w", encoding="utf-8") as f:
+                f.write(new_nf_src)
+            print("  -> Added assign_helper to struct nf_conntrack_expect")
+
 blkmq_c = "block/blk-mq.c"
 blkmq_h = "include/linux/blk-mq.h"
 if os.path.exists(blkmq_c):
@@ -599,10 +642,23 @@ if os.path.exists(itw_c):
     with open(itw_c, "r", encoding="utf-8", errors="replace") as f:
         itw_src = f.read()
     orig_itw_src = itw_src
-    if "const struct inet_connection_sock *icsk = inet_csk(sk);" in itw_src and "\n\tstruct inet_connection_sock *icsk = inet_csk(sk);" in itw_src:
-        itw_src = itw_src.replace("\tconst struct inet_connection_sock *icsk = inet_csk(sk);\n", "", 1)
-    if itw_src.count("const struct inet_sock *inet = inet_sk(sk);") > 1:
-        itw_src = itw_src.replace("\tconst struct inet_sock *inet = inet_sk(sk);\n", "", 1)
+    if re.search(r'^[ \t]*const\s+struct\s+inet_connection_sock\s+\*icsk\s*=', itw_src, flags=re.MULTILINE) and \
+       re.search(r'^[ \t]*struct\s+inet_connection_sock\s+\*icsk\s*=', itw_src, flags=re.MULTILINE):
+        itw_src = re.sub(
+            r'^[ \t]*const\s+struct\s+inet_connection_sock\s+\*icsk\s*=\s*inet_csk\(sk\);\s*\n',
+            '',
+            itw_src,
+            count=1,
+            flags=re.MULTILINE,
+        )
+    if len(re.findall(r'^[ \t]*const\s+struct\s+inet_sock\s+\*inet\s*=\s*inet_sk\(sk\);', itw_src, flags=re.MULTILINE)) > 1:
+        itw_src = re.sub(
+            r'^[ \t]*const\s+struct\s+inet_sock\s+\*inet\s*=\s*inet_sk\(sk\);\s*\n',
+            '',
+            itw_src,
+            count=1,
+            flags=re.MULTILINE,
+        )
     if itw_src != orig_itw_src:
         with open(itw_c, "w", encoding="utf-8") as f:
             f.write(itw_src)
@@ -633,19 +689,18 @@ if os.path.exists(gpiolib_c):
 
     m_call = re.search(r'\bret\s*=\s*gpio_set_open_drain_value_commit\(', gp_src)
     if m_call:
-        prev_fn_end = gp_src.rfind("\n}", 0, m_call.start())
-        brace_open = gp_src.find("{\n", prev_fn_end if prev_fn_end != -1 else 0)
-        fn_end = gp_src.find("\n}", m_call.end())
+        brace_open = gp_src.rfind("\n{\n", 0, m_call.start())
+        fn_end = gp_src.find("\n}\n", m_call.end())
         if brace_open != -1 and fn_end != -1 and brace_open < m_call.start() < fn_end:
-            sig_start = (prev_fn_end + 2) if prev_fn_end != -1 else 0
-            sig = gp_src[sig_start:brace_open]
-            body = gp_src[brace_open:fn_end + 2]
+            prev_sep = max(gp_src.rfind("\n}\n", 0, brace_open), gp_src.rfind("\n\n", 0, brace_open))
+            sig = gp_src[(prev_sep if prev_sep != -1 else 0):brace_open]
+            body = gp_src[brace_open + 1:fn_end + 2]
             if not re.search(r'\bint\s+ret\b', body):
                 body = "{\n\tint ret = 0;\n" + body[2:]
             if re.search(r'\bvoid\b', sig):
                 body = re.sub(r'\breturn\s+ret\s*;', 'return;', body)
                 body = re.sub(r'\breturn\s+0\s*;', 'return;', body)
-            gp_src = gp_src[:brace_open] + body + gp_src[fn_end + 2:]
+            gp_src = gp_src[:brace_open + 1] + body + gp_src[fn_end + 2:]
 
     if gp_src != orig_gp_src:
         with open(gpiolib_c, "w", encoding="utf-8") as f:
