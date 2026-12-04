@@ -29,8 +29,9 @@ readonly AK3_DIR="${WORKSPACE}/AnyKernel"
 readonly BOT_NAME="cressylic-bot"
 readonly BOT_EMAIL="cressylic-bot@users.noreply.github.com"
 
-FULL_LOG="/tmp/full-build.log"
-ERROR_TXT="${WORKSPACE}/out/build-errors.txt"
+readonly FULL_LOG="/tmp/full-build.log"
+readonly ERROR_TXT="${WORKSPACE}/out/build-errors.txt"
+readonly ERROR_TXT_TMP="/tmp/build-errors.txt"
 
 # ---------------------------------------------------------------------------
 # Silent error log extractor on failure (no extra console output)
@@ -41,7 +42,7 @@ save_error_report_on_exit() {
   set +e
 
   if (( exit_code == 0 )); then
-    rm -f "$ERROR_TXT" "${WORKSPACE}/out/full-build.log"
+    rm -f "$ERROR_TXT" "$ERROR_TXT_TMP" "${WORKSPACE}/out/full-build.log"
     return 0
   fi
 
@@ -95,6 +96,7 @@ with open(out_path, 'w', encoding='utf-8') as out:
         out.write("=== 40 BARIS TERAKHIR LOG ===\n")
         out.write('\n'.join(raw_lines[-40:]) + '\n')
 PY
+  cp -f "$ERROR_TXT" "$ERROR_TXT_TMP" 2>/dev/null || true
 }
 
 # ---------------------------------------------------------------------------
@@ -458,7 +460,10 @@ PURE_120_FILES = [
     "fs/btrfs/zoned.c",
     "fs/fs-writeback.c",
     "fs/smb/client/smb2pdu.c",
+    "fs/smb/client/smb2pdu.h",
+    "fs/smb/common/smb2pdu.h",
     "fs/smb/server/smb2pdu.c",
+    "fs/smb/server/smb2pdu.h",
     "fs/smb/server/vfs_cache.c",
     "fs/userfaultfd.c",
     "include/linux/blk-mq.h",
@@ -502,6 +507,27 @@ for path in PURE_120_FILES:
                 f.write(data)
             restored += 1
 print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
+
+smb_changed = subprocess.check_output(
+    ["git", "diff", "--name-only", "v6.12.119", "v6.12.120", "--", "fs/smb/"],
+    text=True
+).splitlines()
+smb_restored = 0
+for path in smb_changed:
+    path = path.strip()
+    if not path:
+        continue
+    rev = f"v6.12.120:{path}"
+    if git_exists(rev):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        data = git_blob(rev)
+        cur = open(path, "rb").read() if os.path.exists(path) else b""
+        if cur != data:
+            with open(path, "wb") as f:
+                f.write(data)
+            smb_restored += 1
+if smb_restored:
+    print(f"  -> Synced {smb_restored} additional fs/smb/ files to v6.12.120")
 
 xmit_hdr = "include/linux/netdevice_xmit.h"
 if os.path.exists(xmit_hdr):
@@ -550,11 +576,11 @@ if os.path.exists(ptrace_c):
         print("  -> Marked update_syscall_orig_x0_after_ptrace as __maybe_unused")
 
 fair_c = "kernel/sched/fair.c"
-if os.path.exists(fair_c) and git_exists("v6.12.119:kernel/sched/fair.c") and git_exists("v6.12.120:kernel/sched/fair.c"):
+sched_h = "kernel/sched/sched.h"
+if os.path.exists(fair_c) and git_exists("v6.12.120:kernel/sched/fair.c"):
     with open(fair_c, "r", encoding="utf-8", errors="replace") as f:
         cur_lines = f.readlines()
     if any("dl_server_update_idle_time" in l for l in cur_lines):
-        lines_119 = git_blob("v6.12.119:kernel/sched/fair.c").decode("utf-8", "replace").splitlines(keepends=True)
         lines_120 = git_blob("v6.12.120:kernel/sched/fair.c").decode("utf-8", "replace").splitlines(keepends=True)
 
         def find_idx(lines, substr, start=0):
@@ -563,41 +589,34 @@ if os.path.exists(fair_c) and git_exists("v6.12.119:kernel/sched/fair.c") and gi
                     return i
             return -1
 
-        buddy_cur = find_idx(cur_lines, "static void set_next_buddy(struct sched_entity *se);")
-        buddy_119 = find_idx(lines_119, "static void set_next_buddy(struct sched_entity *se);")
-        buddy_120 = find_idx(lines_120, "static void set_next_buddy(struct sched_entity *se);")
-        idle_119 = find_idx(lines_119, "dl_server_update_idle_time")
+        p_cur = find_idx(cur_lines, "pick_next_task_fair(struct rq *rq")
+        p_120 = find_idx(lines_120, "pick_next_task_fair(struct rq *rq")
+        if p_cur > 0 and "struct task_struct" in cur_lines[p_cur - 1]:
+            p_cur -= 1
+        if p_120 > 0 and "struct task_struct" in lines_120[p_120 - 1]:
+            p_120 -= 1
 
-        repaired = False
-        if idle_119 != -1 and buddy_119 != -1 and buddy_120 != -1 and buddy_cur != -1:
-            for back in range(1, 50):
-                cand = lines_119[idle_119 - back]
-                stripped = cand.strip()
-                if not stripped or stripped in ("{", "}", "else", "else {", "return NULL;", "return p;"):
-                    continue
-                a_cur = find_idx(cur_lines, cand, max(0, buddy_cur - 150))
-                a_120 = find_idx(lines_120, cand, max(0, buddy_120 - 150))
-                if a_cur != -1 and a_120 != -1 and a_cur < buddy_cur and a_120 < buddy_120:
-                    cur_lines = cur_lines[:a_cur] + lines_120[a_120:buddy_120] + cur_lines[buddy_cur:]
-                    repaired = True
-                    print(f"  -> Repaired pick_next_task_fair in kernel/sched/fair.c (anchor: {stripped})")
-                    break
+        buddy_cur = find_idx(cur_lines, "static void set_next_buddy(struct sched_entity *se);", max(0, p_cur))
+        buddy_120 = find_idx(lines_120, "static void set_next_buddy(struct sched_entity *se);", max(0, p_120))
 
-        if not repaired and buddy_cur != -1 and buddy_120 != -1:
-            p_cur = find_idx(cur_lines, "pick_next_task_fair(struct rq *rq")
-            p_120 = find_idx(lines_120, "pick_next_task_fair(struct rq *rq")
-            if p_cur > 0 and "struct task_struct" in cur_lines[p_cur - 1]:
-                p_cur -= 1
-            if p_120 > 0 and "struct task_struct" in lines_120[p_120 - 1]:
-                p_120 -= 1
-            if p_cur != -1 and p_120 != -1:
-                cur_lines = cur_lines[:p_cur] + lines_120[p_120:buddy_120] + cur_lines[buddy_cur:]
-                repaired = True
-                print("  -> Replaced pick_next_task_fair in kernel/sched/fair.c with clean v6.12.120")
-
-        if repaired:
+        if p_cur != -1 and p_120 != -1 and buddy_cur > p_cur and buddy_120 > p_120:
+            replacement = list(lines_120[p_120:buddy_120])
+            has_h_nr_queued = False
+            if os.path.exists(sched_h):
+                with open(sched_h, "r", encoding="utf-8", errors="replace") as sf:
+                    has_h_nr_queued = "h_nr_queued" in sf.read()
+            if not has_h_nr_queued:
+                replacement = [
+                    l.replace("->h_nr_queued", "->h_nr_running")
+                     .replace(".h_nr_queued", ".h_nr_running")
+                     .replace("->h_nr_runnable", "->h_nr_running")
+                     .replace(".h_nr_runnable", ".h_nr_running")
+                    for l in replacement
+                ]
+            cur_lines = cur_lines[:p_cur] + replacement + cur_lines[buddy_cur:]
             with open(fair_c, "w", encoding="utf-8") as f:
                 f.writelines(cur_lines)
+            print("  -> Replaced pick_next_task_fair in kernel/sched/fair.c cleanly")
 PY
 
   local glibc_version
