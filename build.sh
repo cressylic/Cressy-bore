@@ -437,8 +437,6 @@ def git_exists(rev_path):
     ).returncode == 0
 
 PURE_120_FILES = [
-    "block/blk-merge.c",
-    "block/blk-mq.c",
     "drivers/gpu/drm/panthor/panthor_gpu.c",
     "drivers/md/dm-integrity.c",
     "drivers/media/rc/rc-main.c",
@@ -462,14 +460,12 @@ PURE_120_FILES = [
     "fs/fs-writeback.c",
     "fs/userfaultfd.c",
     "include/linux/backing-dev-defs.h",
-    "include/linux/blk-mq.h",
     "include/linux/bpf_verifier.h",
     "include/linux/io_uring.h",
     "include/linux/io_uring_types.h",
     "include/linux/ppp_channel.h",
     "include/linux/userfaultfd_k.h",
     "include/net/gso.h",
-    "include/trace/events/block.h",
     "include/trace/events/io_uring.h",
     "include/uapi/linux/io_uring.h",
     "kernel/bpf/stackmap.c",
@@ -524,28 +520,71 @@ for path in io_uring_all:
                 f.write(data)
             restored += 1
 
-blk_mq_h = "include/linux/blk-mq.h"
-if os.path.exists(blk_mq_h) and os.path.isdir("block"):
-    bmq_src = open(blk_mq_h, "r", encoding="utf-8", errors="replace").read()
-    if "ioprio" not in bmq_src or "write_hint" not in bmq_src:
-        for fn in sorted(os.listdir("block")):
-            if not fn.endswith(".c") or fn.startswith("blk-crypto"):
-                continue
-            fp = os.path.join("block", fn)
-            rev = f"v6.12.120:{fp}"
-            if not os.path.isfile(fp) or not git_exists(rev):
-                continue
-            f_src = open(fp, "r", encoding="utf-8", errors="replace").read()
-            if re.search(r'(?:rq|req|next)->(?:ioprio|write_hint)\b', f_src):
-                data = git_blob(rev)
-                with open(fp, "wb") as f:
-                    f.write(data)
-                restored += 1
-
 print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
 
-stackmap_c = "kernel/bpf/stackmap.c"
+blkmq_c = "block/blk-mq.c"
+if os.path.exists(blkmq_c):
+    with open(blkmq_c, "r", encoding="utf-8", errors="replace") as f:
+        bmq_lines = f.readlines()
+    if any(l.startswith("<<<<<<<") for l in bmq_lines):
+        out_lines = []
+        state = "normal"
+        for l in bmq_lines:
+            if l.startswith("<<<<<<<"):
+                state = "ours"
+            elif l.startswith("=======") and state == "ours":
+                state = "theirs"
+            elif l.startswith(">>>>>>>") and state in ("ours", "theirs"):
+                state = "normal"
+            elif state in ("normal", "ours"):
+                out_lines.append(l)
+        with open(blkmq_c, "w", encoding="utf-8") as f:
+            f.writelines(out_lines)
+        if git_exists("v6.12.119:block/blk-mq.c") and git_exists("v6.12.120:block/blk-mq.c"):
+            diff_bytes = subprocess.check_output(
+                ["git", "diff", "v6.12.119", "v6.12.120", "--", "block/blk-mq.c"]
+            )
+            if diff_bytes:
+                subprocess.run(
+                    ["git", "apply", "--3way"],
+                    input=diff_bytes,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        print("  -> Resolved block/blk-mq.c on GKI 6.12.38 base")
+
 bpf_h = "include/linux/bpf.h"
+cap_h = "include/linux/capability.h"
+if os.path.exists(bpf_h):
+    with open(bpf_h, "r", encoding="utf-8", errors="replace") as f:
+        bpf_src = f.read()
+    cap_src = open(cap_h, "r", encoding="utf-8", errors="replace").read() if os.path.exists(cap_h) else ""
+    if "bpf_net_capable" not in bpf_src and "bpf_net_capable" not in cap_src:
+        net_cap_helper = (
+            "\n#ifndef bpf_net_capable\n"
+            "static inline bool bpf_net_capable(void)\n"
+            "{\n"
+            "\treturn capable(CAP_NET_ADMIN) || capable(CAP_SYS_ADMIN);\n"
+            "}\n"
+            "#endif\n"
+        )
+        if "#include <linux/capability.h>\n" in bpf_src:
+            bpf_src = bpf_src.replace(
+                "#include <linux/capability.h>\n",
+                "#include <linux/capability.h>\n" + net_cap_helper,
+                1,
+            )
+        elif "#endif /* _LINUX_BPF_H */" in bpf_src:
+            bpf_src = bpf_src.replace(
+                "#endif /* _LINUX_BPF_H */",
+                net_cap_helper + "\n#endif /* _LINUX_BPF_H */",
+                1,
+            )
+        with open(bpf_h, "w", encoding="utf-8") as f:
+            f.write(bpf_src)
+        print("  -> Added bpf_net_capable() compat helper to include/linux/bpf.h")
+
+stackmap_c = "kernel/bpf/stackmap.c"
 mmap_work_h = "kernel/bpf/mmap_unlock_work.h"
 perf_h = "include/linux/perf_event.h"
 if os.path.exists(stackmap_c) and os.path.exists(bpf_h):
