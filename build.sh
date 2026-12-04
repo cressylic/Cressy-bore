@@ -554,19 +554,69 @@ if os.path.exists(blkmq_c):
                 )
         print("  -> Resolved block/blk-mq.c on GKI 6.12.38 base")
 
+    has_tag_set_quiesce = False
     if os.path.exists(blkmq_h):
         bmq_h_src = open(blkmq_h, "r", encoding="utf-8", errors="replace").read()
-        if "quiesce_lock" not in bmq_h_src:
-            bmq_c_src = open(blkmq_c, "r", encoding="utf-8", errors="replace").read()
-            new_bmq_c_src = re.sub(
-                r'spin_(?:un)?lock\(&set->quiesce_lock\)',
-                '(void)0',
-                bmq_c_src,
-            )
-            if new_bmq_c_src != bmq_c_src:
-                with open(blkmq_c, "w", encoding="utf-8") as f:
-                    f.write(new_bmq_c_src)
-                print("  -> Neutralized unsupported set->quiesce_lock calls in block/blk-mq.c")
+        m_ts = re.search(r'struct\s+blk_mq_tag_set\s*\{.*?\};', bmq_h_src, flags=re.DOTALL)
+        if m_ts and "quiesce_lock" in m_ts.group(0):
+            has_tag_set_quiesce = True
+    if not has_tag_set_quiesce:
+        bmq_c_src = open(blkmq_c, "r", encoding="utf-8", errors="replace").read()
+        new_bmq_c_src = re.sub(
+            r'spin_(?:un)?lock(?:_irq(?:save|restore)?)?\s*\(\s*&[A-Za-z0-9_]+->quiesce_lock[^)]*\)',
+            '(void)0',
+            bmq_c_src,
+        )
+        if new_bmq_c_src != bmq_c_src:
+            with open(blkmq_c, "w", encoding="utf-8") as f:
+                f.write(new_bmq_c_src)
+            print("  -> Neutralized unsupported set->quiesce_lock calls in block/blk-mq.c")
+
+gpiolib_c = "drivers/gpio/gpiolib.c"
+if os.path.exists(gpiolib_c):
+    with open(gpiolib_c, "r", encoding="utf-8", errors="replace") as f:
+        gp_src = f.read()
+    orig_gp_src = gp_src
+
+    if git_exists("v6.12.120:drivers/gpio/gpiolib.c"):
+        gp_120 = git_blob("v6.12.120:drivers/gpio/gpiolib.c").decode("utf-8", "replace")
+        for helper_fn in ("gpio_set_open_drain_value_commit", "gpio_set_open_source_value_commit"):
+            if f"static void {helper_fn}(" in gp_src:
+                m_120 = re.search(
+                    rf'static int {helper_fn}\([^)]*\)\s*\{{.*?\n\}}',
+                    gp_120,
+                    flags=re.DOTALL,
+                )
+                m_cur = re.search(
+                    rf'static void {helper_fn}\([^)]*\)\s*\{{.*?\n\}}',
+                    gp_src,
+                    flags=re.DOTALL,
+                )
+                if m_120 and m_cur:
+                    gp_src = gp_src[:m_cur.start()] + m_120.group(0) + gp_src[m_cur.end():]
+
+    m_call = re.search(r'\bret\s*=\s*gpio_set_open_drain_value_commit\(', gp_src)
+    if m_call:
+        fn_start = gp_src.rfind("\nstatic ", 0, m_call.start())
+        if fn_start != -1:
+            fn_start += 1
+            brace_open = gp_src.find("{", fn_start)
+            fn_end = gp_src.find("\n}", brace_open)
+            if brace_open != -1 and fn_end != -1:
+                fn_end += 2
+                sig = gp_src[fn_start:brace_open]
+                body = gp_src[brace_open:fn_end]
+                if not re.search(r'\bint\s+ret\b', body):
+                    body = "{\n\tint ret = 0;\n" + body[1:]
+                if re.search(r'\bvoid\b', sig):
+                    body = re.sub(r'\breturn\s+ret\s*;', 'return;', body)
+                    body = re.sub(r'\breturn\s+0\s*;', 'return;', body)
+                gp_src = gp_src[:brace_open] + body + gp_src[fn_end:]
+
+    if gp_src != orig_gp_src:
+        with open(gpiolib_c, "w", encoding="utf-8") as f:
+            f.write(gp_src)
+        print("  -> Fixed ret / open-drain commit handling in drivers/gpio/gpiolib.c")
 
 bpf_h = "include/linux/bpf.h"
 cap_h = "include/linux/capability.h"
@@ -817,7 +867,6 @@ if os.path.exists(epoll_c):
                 f.write(new_src)
             print("  -> Converted spin_lock(&ep->lock) to write_lock(&ep->lock) in fs/eventpoll.c")
 
-# Only sync fs/smb/ to v6.12.120 if conflict markers exist in fs/smb/
 smb_has_conflict = False
 for root, _, files in os.walk("fs/smb"):
     for fn in files:
@@ -853,7 +902,6 @@ if smb_has_conflict:
                 smb_restored += 1
     print(f"  -> Synced {smb_restored} fs/smb/ files to v6.12.120")
 
-# Ensure sk_net_refcnt_upgrade exists if referenced by fs/smb/client/connect.c
 smb_connect = "fs/smb/client/connect.c"
 sock_hdr = "include/net/sock.h"
 if os.path.exists(smb_connect) and os.path.exists(sock_hdr):
@@ -947,7 +995,6 @@ if os.path.exists(fair_c) and git_exists("v6.12.120:kernel/sched/fair.c"):
         buddy_cur = find_idx(cur_lines, "static void set_next_buddy(struct sched_entity *se);")
         buddy_120 = find_idx(lines_120, "static void set_next_buddy(struct sched_entity *se);")
 
-        # enqueue_task_fair sits directly above static void set_next_buddy(...)
         e_cur = find_rev_idx(cur_lines, "enqueue_task_fair(struct rq *rq", buddy_cur) if buddy_cur != -1 else -1
         e_120 = find_rev_idx(lines_120, "enqueue_task_fair(struct rq *rq", buddy_120) if buddy_120 != -1 else -1
 
