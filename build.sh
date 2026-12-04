@@ -464,6 +464,7 @@ PURE_120_FILES = [
     "include/linux/blk-mq.h",
     "include/linux/bpf_verifier.h",
     "include/linux/ppp_channel.h",
+    "include/linux/userfaultfd_k.h",
     "include/net/gso.h",
     "io_uring/io-wq.c",
     "io_uring/io_uring.c",
@@ -494,24 +495,6 @@ PURE_120_FILES = [
 
 restored = 0
 for path in PURE_120_FILES:
-    rev = f"v6.12.120:{path}"
-    if os.path.exists(path) and git_exists(rev):
-        data = git_blob(rev)
-        with open(path, "rb") as f:
-            cur = f.read()
-        if cur != data:
-            with open(path, "wb") as f:
-                f.write(data)
-            restored += 1
-
-bpf_changed = subprocess.check_output(
-    ["git", "diff", "--name-only", "v6.12.119", "v6.12.120", "--", "kernel/bpf/"],
-    text=True
-).splitlines()
-for path in bpf_changed:
-    path = path.strip()
-    if not path:
-        continue
     rev = f"v6.12.120:{path}"
     if os.path.exists(path) and git_exists(rev):
         data = git_blob(rev)
