@@ -425,7 +425,7 @@ apply_kernel_fixes() {
   fi
 
   python3 - << 'PY'
-import os, subprocess, sys
+import os, re, subprocess, sys
 
 def git_blob(rev_path):
     return subprocess.check_output(["git", "cat-file", "blob", rev_path])
@@ -506,6 +506,125 @@ for path in PURE_120_FILES:
             restored += 1
 
 print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
+
+verifier_c = "kernel/bpf/verifier.c"
+bpf_h = "include/linux/bpf.h"
+filter_h = "include/linux/filter.h"
+tnum_h = "include/linux/tnum.h"
+if os.path.exists(verifier_c) and os.path.exists(bpf_h):
+    with open(verifier_c, "r", encoding="utf-8", errors="replace") as f:
+        v_src = f.read()
+    with open(bpf_h, "r", encoding="utf-8", errors="replace") as f:
+        bpf_src = f.read()
+    flt_src = open(filter_h, "r", encoding="utf-8", errors="replace").read() if os.path.exists(filter_h) else ""
+    tnum_src = open(tnum_h, "r", encoding="utf-8", errors="replace").read() if os.path.exists(tnum_h) else ""
+
+    orig_v_src = v_src
+    v_src = re.sub(
+        r'(btf_struct_ids_match\([^;{}]*?),\s*!type_is_alloc\(reg->type\)\s*\)',
+        r'\1)',
+        v_src,
+        flags=re.DOTALL,
+    )
+    if "ARG_SCALAR" not in bpf_src:
+        v_src = re.sub(r'^\s*\[ARG_SCALAR\]\s*=.*,\s*\n', '', v_src, flags=re.MULTILINE)
+
+    compat_blocks = []
+    if "bpf_jit_supports_private_stack" in v_src and "bpf_jit_supports_private_stack" not in flt_src:
+        compat_blocks.append(
+            "static inline bool bpf_jit_supports_private_stack(void)\n"
+            "{\n"
+            "\treturn false;\n"
+            "}\n"
+        )
+    if "tnum_overlap(" in v_src and "tnum_overlap" not in tnum_src:
+        compat_blocks.append(
+            "static inline bool tnum_overlap(struct tnum a, struct tnum b)\n"
+            "{\n"
+            "\tu64 mu = ~a.mask & ~b.mask;\n"
+            "\treturn (a.value & mu) == (b.value & mu);\n"
+            "}\n"
+        )
+    if "bpf_trampoline_set_flags(" in v_src and "bpf_trampoline_set_flags" not in bpf_src:
+        compat_blocks.append(
+            "#ifndef BPF_TRAMP_F_TAIL_CALL_CTX\n"
+            "#define BPF_TRAMP_F_TAIL_CALL_CTX 0\n"
+            "#endif\n"
+            "static inline void bpf_trampoline_set_flags(struct bpf_trampoline *tr, u32 flags)\n"
+            "{\n"
+            "\t(void)tr;\n"
+            "\t(void)flags;\n"
+            "}\n"
+        )
+
+    if compat_blocks and "#include <linux/bpf_verifier.h>\n" in v_src:
+        v_src = v_src.replace(
+            "#include <linux/bpf_verifier.h>\n",
+            "#include <linux/bpf_verifier.h>\n\n" + "\n".join(compat_blocks) + "\n",
+            1,
+        )
+
+    if v_src != orig_v_src:
+        with open(verifier_c, "w", encoding="utf-8") as f:
+            f.write(v_src)
+        print("  -> Applied GKI BPF header compat fixes to kernel/bpf/verifier.c")
+
+coredump_c = "fs/coredump.c"
+sig_hdr = "include/linux/sched/signal.h"
+jobctl_hdr = "include/linux/sched/jobctl.h"
+if os.path.exists(coredump_c) and os.path.exists(sig_hdr):
+    with open(coredump_c, "r", encoding="utf-8", errors="replace") as f:
+        cd_src = f.read()
+    with open(sig_hdr, "r", encoding="utf-8", errors="replace") as f:
+        sig_src = f.read()
+    if "no_notify_signal_save(" in cd_src and "no_notify_signal_save" not in sig_src:
+        sig_120 = git_blob("v6.12.120:include/linux/sched/signal.h").decode("utf-8", "replace") if git_exists("v6.12.120:include/linux/sched/signal.h") else ""
+        m = re.search(
+            r'(static inline[^\n]*\bno_notify_signal_save\s*\([^)]*\)\s*\{.*?\}\s*static inline[^\n]*\bno_notify_signal_restore\s*\([^)]*\)\s*\{.*?\})',
+            sig_120,
+            flags=re.DOTALL,
+        )
+        use_upstream = False
+        if m:
+            block = m.group(1)
+            if os.path.exists(jobctl_hdr) and git_exists("v6.12.120:include/linux/sched/jobctl.h"):
+                jc_src = open(jobctl_hdr, "r", encoding="utf-8", errors="replace").read()
+                jc_120 = git_blob("v6.12.120:include/linux/sched/jobctl.h").decode("utf-8", "replace")
+                jc_changed = False
+                for macro in set(re.findall(r'\bJOBCTL_[A-Z0-9_]+\b', block)):
+                    if macro not in jc_src:
+                        mm = re.search(rf'^#define\s+{macro}\b.*$', jc_120, flags=re.MULTILINE)
+                        if mm and "#endif" in jc_src:
+                            idx = jc_src.rfind("#endif")
+                            jc_src = jc_src[:idx] + mm.group(0) + "\n" + jc_src[idx:]
+                            jc_changed = True
+                if jc_changed:
+                    with open(jobctl_hdr, "w", encoding="utf-8") as jf:
+                        jf.write(jc_src)
+            if "JOBCTL_" in block and "notify_signal" not in block:
+                use_upstream = True
+
+        if use_upstream:
+            inject = "\n" + m.group(1) + "\n\n"
+        else:
+            inject = (
+                "\nstatic inline unsigned long no_notify_signal_save(void)\n"
+                "{\n"
+                "\treturn 0;\n"
+                "}\n\n"
+                "static inline void no_notify_signal_restore(unsigned long flags)\n"
+                "{\n"
+                "\t(void)flags;\n"
+                "}\n\n"
+            )
+        if "#endif /* _LINUX_SCHED_SIGNAL_H */" in sig_src:
+            sig_src = sig_src.replace("#endif /* _LINUX_SCHED_SIGNAL_H */", inject + "#endif /* _LINUX_SCHED_SIGNAL_H */", 1)
+        elif "#endif" in sig_src:
+            idx = sig_src.rfind("#endif")
+            sig_src = sig_src[:idx] + inject + sig_src[idx:]
+        with open(sig_hdr, "w", encoding="utf-8") as f:
+            f.write(sig_src)
+        print("  -> Added no_notify_signal_save/restore helpers to include/linux/sched/signal.h")
 
 bdev_c = "mm/backing-dev.c"
 if os.path.exists(bdev_c):
