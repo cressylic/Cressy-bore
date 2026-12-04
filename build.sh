@@ -523,6 +523,7 @@ for path in io_uring_all:
 print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
 
 blkmq_c = "block/blk-mq.c"
+blkmq_h = "include/linux/blk-mq.h"
 if os.path.exists(blkmq_c):
     with open(blkmq_c, "r", encoding="utf-8", errors="replace") as f:
         bmq_lines = f.readlines()
@@ -552,6 +553,20 @@ if os.path.exists(blkmq_c):
                     stderr=subprocess.DEVNULL,
                 )
         print("  -> Resolved block/blk-mq.c on GKI 6.12.38 base")
+
+    if os.path.exists(blkmq_h):
+        bmq_h_src = open(blkmq_h, "r", encoding="utf-8", errors="replace").read()
+        if "quiesce_lock" not in bmq_h_src:
+            bmq_c_src = open(blkmq_c, "r", encoding="utf-8", errors="replace").read()
+            new_bmq_c_src = re.sub(
+                r'spin_(?:un)?lock\(&set->quiesce_lock\)',
+                '(void)0',
+                bmq_c_src,
+            )
+            if new_bmq_c_src != bmq_c_src:
+                with open(blkmq_c, "w", encoding="utf-8") as f:
+                    f.write(new_bmq_c_src)
+                print("  -> Neutralized unsupported set->quiesce_lock calls in block/blk-mq.c")
 
 bpf_h = "include/linux/bpf.h"
 cap_h = "include/linux/capability.h"
