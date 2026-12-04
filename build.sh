@@ -420,6 +420,7 @@ apply_kernel_fixes() {
     git remote remove linux-stable 2>/dev/null || true
     git remote add linux-stable https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
     git fetch --no-tags --depth=1 linux-stable \
+      "refs/tags/v6.12.38:refs/tags/v6.12.38" \
       "refs/tags/v6.12.119:refs/tags/v6.12.119" \
       "refs/tags/v6.12.120:refs/tags/v6.12.120"
   fi
@@ -427,7 +428,10 @@ apply_kernel_fixes() {
   if ! git rev-parse -q --verify "refs/tags/aosp-gki-base" >/dev/null 2>&1; then
     local gki_branch="${ANDROID_VERSION}-${KERNEL_VERSION}-${OS_PATCH_LEVEL}"
     git fetch --no-tags --depth=1 https://android.googlesource.com/kernel/common \
-      "refs/heads/${gki_branch}:refs/tags/aosp-gki-base"
+      "refs/heads/deprecated/${gki_branch}:refs/tags/aosp-gki-base" 2>/dev/null \
+    || git fetch --no-tags --depth=1 https://android.googlesource.com/kernel/common \
+      "refs/heads/${gki_branch}:refs/tags/aosp-gki-base" 2>/dev/null \
+    || true
   fi
 
   python3 - << 'PY'
@@ -542,21 +546,40 @@ def resolve_on_gki_base(path):
     return True
 
 AOSP_GKI_RESTORE_FILES = [
+    "drivers/usb/dwc3/gadget.c",
     "net/ipv4/inet_connection_sock.c",
 ]
 
 restored_aosp = 0
 for path in AOSP_GKI_RESTORE_FILES:
-    rev = f"aosp-gki-base:{path}"
-    if os.path.exists(path) and git_exists(rev):
-        base_text = git_blob(rev).decode("utf-8", "replace")
+    if not os.path.exists(path):
+        continue
+    base_bytes = None
+    for ref in (f"aosp-gki-base:{path}", f"v6.12.38:{path}"):
+        if git_exists(ref):
+            base_bytes = git_blob(ref)
+            break
+    if base_bytes is not None:
+        base_text = base_bytes.decode("utf-8", "replace")
         with open(path, "w", encoding="utf-8") as f:
             f.write(base_text)
         apply_120_incremental_diff(path, base_text)
         restored_aosp += 1
 
+if os.path.exists("net/ipv4/inet_connection_sock.c") and git_exists("v6.12.38:net/ipv4/inet_connection_sock.c"):
+    icsk_txt = open("net/ipv4/inet_connection_sock.c", "r", encoding="utf-8", errors="replace").read()
+    if "struct inet_bind2_bucket *tb2" not in icsk_txt:
+        with open("net/ipv4/inet_connection_sock.c", "wb") as f:
+            f.write(git_blob("v6.12.38:net/ipv4/inet_connection_sock.c"))
+
+if os.path.exists("drivers/usb/dwc3/gadget.c") and git_exists("v6.12.38:drivers/usb/dwc3/gadget.c"):
+    dwc_txt = open("drivers/usb/dwc3/gadget.c", "r", encoding="utf-8", errors="replace").read()
+    if "err_state" in dwc_txt:
+        with open("drivers/usb/dwc3/gadget.c", "wb") as f:
+            f.write(git_blob("v6.12.38:drivers/usb/dwc3/gadget.c"))
+
 if restored_aosp:
-    print(f"  -> Restored {restored_aosp} pre-merged file(s) from AOSP GKI 6.12.38 base")
+    print(f"  -> Restored {restored_aosp} pre-merged file(s) from GKI 6.12.38 base")
 
 GKI_BASE_WITH_120_DIFF_FILES = [
     "block/blk-mq.c",
