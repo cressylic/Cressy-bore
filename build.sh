@@ -475,12 +475,7 @@ PURE_120_FILES = [
     "net/bluetooth/hci_sync.c",
     "net/bluetooth/l2cap_core.c",
     "net/core/lwt_bpf.c",
-    "net/ipv4/inet_connection_sock.c",
     "net/mac80211/link.c",
-    "net/netfilter/nf_conntrack_helper.c",
-    "net/netfilter/nf_flow_table_core.c",
-    "net/netfilter/nf_tables_api.c",
-    "net/netfilter/nft_ct.c",
     "net/rxrpc/sendmsg.c",
     "net/sched/act_ife.c",
     "net/tls/tls_sw.c",
@@ -522,15 +517,25 @@ for path in io_uring_all:
 
 print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
 
-blkmq_c = "block/blk-mq.c"
-blkmq_h = "include/linux/blk-mq.h"
-if os.path.exists(blkmq_c):
-    with open(blkmq_c, "r", encoding="utf-8", errors="replace") as f:
-        bmq_lines = f.readlines()
-    if any(l.startswith("<<<<<<<") for l in bmq_lines):
+GKI_BASE_WITH_120_DIFF_FILES = [
+    "block/blk-mq.c",
+    "net/ipv4/inet_connection_sock.c",
+    "net/netfilter/nf_conntrack_helper.c",
+    "net/netfilter/nf_flow_table_core.c",
+    "net/netfilter/nf_tables_api.c",
+    "net/netfilter/nft_ct.c",
+]
+
+resolved_gki_files = 0
+for path in GKI_BASE_WITH_120_DIFF_FILES:
+    if not os.path.exists(path):
+        continue
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        lines = f.readlines()
+    if any(l.startswith("<<<<<<<") for l in lines):
         out_lines = []
         state = "normal"
-        for l in bmq_lines:
+        for l in lines:
             if l.startswith("<<<<<<<"):
                 state = "ours"
             elif l.startswith("=======") and state == "ours":
@@ -539,21 +544,31 @@ if os.path.exists(blkmq_c):
                 state = "normal"
             elif state in ("normal", "ours"):
                 out_lines.append(l)
-        with open(blkmq_c, "w", encoding="utf-8") as f:
-            f.writelines(out_lines)
-        if git_exists("v6.12.119:block/blk-mq.c") and git_exists("v6.12.120:block/blk-mq.c"):
+        ours_text = "".join(out_lines)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(ours_text)
+        if git_exists(f"v6.12.119:{path}") and git_exists(f"v6.12.120:{path}"):
             diff_bytes = subprocess.check_output(
-                ["git", "diff", "v6.12.119", "v6.12.120", "--", "block/blk-mq.c"]
+                ["git", "diff", "v6.12.119", "v6.12.120", "--", path]
             )
             if diff_bytes:
-                subprocess.run(
+                res = subprocess.run(
                     ["git", "apply", "--3way"],
                     input=diff_bytes,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-        print("  -> Resolved block/blk-mq.c on GKI 6.12.38 base")
+                if res.returncode != 0:
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(ours_text)
+        resolved_gki_files += 1
 
+if resolved_gki_files:
+    print(f"  -> Resolved {resolved_gki_files} GKI-sensitive files on GKI 6.12.38 base")
+
+blkmq_c = "block/blk-mq.c"
+blkmq_h = "include/linux/blk-mq.h"
+if os.path.exists(blkmq_c):
     has_tag_set_quiesce = False
     if os.path.exists(blkmq_h):
         bmq_h_src = open(blkmq_h, "r", encoding="utf-8", errors="replace").read()
@@ -572,6 +587,20 @@ if os.path.exists(blkmq_c):
                 f.write(new_bmq_c_src)
             print("  -> Neutralized unsupported set->quiesce_lock calls in block/blk-mq.c")
 
+itw_c = "net/ipv4/inet_timewait_sock.c"
+if os.path.exists(itw_c):
+    with open(itw_c, "r", encoding="utf-8", errors="replace") as f:
+        itw_src = f.read()
+    orig_itw_src = itw_src
+    if "const struct inet_connection_sock *icsk = inet_csk(sk);" in itw_src and "\n\tstruct inet_connection_sock *icsk = inet_csk(sk);" in itw_src:
+        itw_src = itw_src.replace("\tconst struct inet_connection_sock *icsk = inet_csk(sk);\n", "", 1)
+    if itw_src.count("const struct inet_sock *inet = inet_sk(sk);") > 1:
+        itw_src = itw_src.replace("\tconst struct inet_sock *inet = inet_sk(sk);\n", "", 1)
+    if itw_src != orig_itw_src:
+        with open(itw_c, "w", encoding="utf-8") as f:
+            f.write(itw_src)
+        print("  -> Removed duplicate icsk/inet declarations in net/ipv4/inet_timewait_sock.c")
+
 gpiolib_c = "drivers/gpio/gpiolib.c"
 if os.path.exists(gpiolib_c):
     with open(gpiolib_c, "r", encoding="utf-8", errors="replace") as f:
@@ -581,14 +610,14 @@ if os.path.exists(gpiolib_c):
     if git_exists("v6.12.120:drivers/gpio/gpiolib.c"):
         gp_120 = git_blob("v6.12.120:drivers/gpio/gpiolib.c").decode("utf-8", "replace")
         for helper_fn in ("gpio_set_open_drain_value_commit", "gpio_set_open_source_value_commit"):
-            if f"static void {helper_fn}(" in gp_src:
+            if re.search(rf'static\s+void\s+{helper_fn}\s*\(', gp_src):
                 m_120 = re.search(
-                    rf'static int {helper_fn}\([^)]*\)\s*\{{.*?\n\}}',
+                    rf'static\s+int\s+{helper_fn}\s*\([^;{{}}]*?\)\s*\{{.*?\n\}}',
                     gp_120,
                     flags=re.DOTALL,
                 )
                 m_cur = re.search(
-                    rf'static void {helper_fn}\([^)]*\)\s*\{{.*?\n\}}',
+                    rf'static\s+void\s+{helper_fn}\s*\([^;{{}}]*?\)\s*\{{.*?\n\}}',
                     gp_src,
                     flags=re.DOTALL,
                 )
@@ -597,21 +626,19 @@ if os.path.exists(gpiolib_c):
 
     m_call = re.search(r'\bret\s*=\s*gpio_set_open_drain_value_commit\(', gp_src)
     if m_call:
-        fn_start = gp_src.rfind("\nstatic ", 0, m_call.start())
-        if fn_start != -1:
-            fn_start += 1
-            brace_open = gp_src.find("{", fn_start)
-            fn_end = gp_src.find("\n}", brace_open)
-            if brace_open != -1 and fn_end != -1:
-                fn_end += 2
-                sig = gp_src[fn_start:brace_open]
-                body = gp_src[brace_open:fn_end]
-                if not re.search(r'\bint\s+ret\b', body):
-                    body = "{\n\tint ret = 0;\n" + body[1:]
-                if re.search(r'\bvoid\b', sig):
-                    body = re.sub(r'\breturn\s+ret\s*;', 'return;', body)
-                    body = re.sub(r'\breturn\s+0\s*;', 'return;', body)
-                gp_src = gp_src[:brace_open] + body + gp_src[fn_end:]
+        prev_fn_end = gp_src.rfind("\n}", 0, m_call.start())
+        brace_open = gp_src.find("{\n", prev_fn_end if prev_fn_end != -1 else 0)
+        fn_end = gp_src.find("\n}", m_call.end())
+        if brace_open != -1 and fn_end != -1 and brace_open < m_call.start() < fn_end:
+            sig_start = (prev_fn_end + 2) if prev_fn_end != -1 else 0
+            sig = gp_src[sig_start:brace_open]
+            body = gp_src[brace_open:fn_end + 2]
+            if not re.search(r'\bint\s+ret\b', body):
+                body = "{\n\tint ret = 0;\n" + body[2:]
+            if re.search(r'\bvoid\b', sig):
+                body = re.sub(r'\breturn\s+ret\s*;', 'return;', body)
+                body = re.sub(r'\breturn\s+0\s*;', 'return;', body)
+            gp_src = gp_src[:brace_open] + body + gp_src[fn_end + 2:]
 
     if gp_src != orig_gp_src:
         with open(gpiolib_c, "w", encoding="utf-8") as f:
