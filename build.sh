@@ -462,6 +462,7 @@ PURE_120_FILES = [
     "fs/userfaultfd.c",
     "include/linux/backing-dev-defs.h",
     "include/linux/blk-mq.h",
+    "include/linux/bpf_verifier.h",
     "include/linux/ppp_channel.h",
     "include/net/gso.h",
     "io_uring/io-wq.c",
@@ -502,7 +503,58 @@ for path in PURE_120_FILES:
             with open(path, "wb") as f:
                 f.write(data)
             restored += 1
+
+bpf_changed = subprocess.check_output(
+    ["git", "diff", "--name-only", "v6.12.119", "v6.12.120", "--", "kernel/bpf/"],
+    text=True
+).splitlines()
+for path in bpf_changed:
+    path = path.strip()
+    if not path:
+        continue
+    rev = f"v6.12.120:{path}"
+    if os.path.exists(path) and git_exists(rev):
+        data = git_blob(rev)
+        with open(path, "rb") as f:
+            cur = f.read()
+        if cur != data:
+            with open(path, "wb") as f:
+                f.write(data)
+            restored += 1
+
 print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
+
+bdev_c = "mm/backing-dev.c"
+if os.path.exists(bdev_c):
+    with open(bdev_c, "r", encoding="utf-8", errors="replace") as f:
+        src = f.read()
+    if "inode_switch_wbs_work_fn" in src and "void inode_switch_wbs_work_fn(" not in src:
+        decl = "extern void inode_switch_wbs_work_fn(struct work_struct *work);\n\n"
+        if "static int wb_init(" in src:
+            src = src.replace("static int wb_init(", decl + "static int wb_init(", 1)
+        elif "static void wb_exit(" in src:
+            src = src.replace("static void wb_exit(", decl + "static void wb_exit(", 1)
+        with open(bdev_c, "w", encoding="utf-8") as f:
+            f.write(src)
+        print("  -> Declared extern inode_switch_wbs_work_fn in mm/backing-dev.c")
+
+epoll_c = "fs/eventpoll.c"
+if os.path.exists(epoll_c):
+    with open(epoll_c, "r", encoding="utf-8", errors="replace") as f:
+        src = f.read()
+    if ("write_lock_irq(&ep->lock)" in src or "read_lock_irq(&ep->lock)" in src) and "spin_lock" in src:
+        new_src = (
+            src.replace("spin_lock_irq(&ep->lock)", "write_lock_irq(&ep->lock)")
+               .replace("spin_unlock_irq(&ep->lock)", "write_unlock_irq(&ep->lock)")
+               .replace("spin_lock(&ep->lock)", "write_lock(&ep->lock)")
+               .replace("spin_unlock(&ep->lock)", "write_unlock(&ep->lock)")
+               .replace("spin_lock_irqsave(&ep->lock,", "write_lock_irqsave(&ep->lock,")
+               .replace("spin_unlock_irqrestore(&ep->lock,", "write_unlock_irqrestore(&ep->lock,")
+        )
+        if new_src != src:
+            with open(epoll_c, "w", encoding="utf-8") as f:
+                f.write(new_src)
+            print("  -> Converted spin_lock(&ep->lock) to write_lock(&ep->lock) in fs/eventpoll.c")
 
 # Only sync fs/smb/ to v6.12.120 if conflict markers exist in fs/smb/
 smb_has_conflict = False
