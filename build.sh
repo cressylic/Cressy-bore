@@ -422,7 +422,7 @@ extract_sublevel_and_name() {
 }
 
 # ---------------------------------------------------------------------------
-# Stage: toolchain / Makefile fixes
+# Stage: toolchain / Makefile / merge fixes
 # ---------------------------------------------------------------------------
 
 apply_kernel_fixes() {
@@ -456,7 +456,85 @@ PY
     fi
   fi
 
-  # Fix 2: resolve_btfids Makefile for newer glibc
+  # Fix 2: ensure inode_lock_killable is declared in include/linux/fs.h
+  local fs_hdr="include/linux/fs.h"
+  if [[ -f "$fs_hdr" ]] && ! grep -q "inode_lock_killable" "$fs_hdr"; then
+    python3 - "$fs_hdr" << 'PY'
+import sys
+
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8", errors="replace") as f:
+    src = f.read()
+
+needle = "static inline void inode_lock(struct inode *inode)"
+idx = src.find(needle)
+if idx != -1:
+    end_brace = src.find("}", idx)
+    if end_brace != -1:
+        helper = "\n\nstatic inline int inode_lock_killable(struct inode *inode)\n{\n\treturn down_write_killable(&inode->i_rwsem);\n}"
+        src = src[:end_brace + 1] + helper + src[end_brace + 1:]
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(src)
+        print("  -> Added inode_lock_killable to include/linux/fs.h")
+PY
+  fi
+
+  # Fix 3: silence unused-function error in arch/arm64/kernel/ptrace.c
+  local ptrace_c="arch/arm64/kernel/ptrace.c"
+  if [[ -f "$ptrace_c" ]] && grep -q "static void update_syscall_orig_x0_after_ptrace(" "$ptrace_c"; then
+    sed -i 's/static void update_syscall_orig_x0_after_ptrace(/static void __maybe_unused update_syscall_orig_x0_after_ptrace(/' "$ptrace_c"
+    echo "  -> Marked update_syscall_orig_x0_after_ptrace as __maybe_unused"
+  fi
+
+  # Fix 4: repair broken 3-way merge hunk around dl_server_update_idle_time in kernel/sched/fair.c
+  local fair_c="kernel/sched/fair.c"
+  if [[ -f "$fair_c" ]] && grep -q "dl_server_update_idle_time" "$fair_c"; then
+    local upstream_fair="/tmp/fair-v6.12.120.c"
+    if curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/kernel/sched/fair.c?h=v6.12.120" -o "$upstream_fair"; then
+      if ! grep -q "CONFIG_SCHED_BORE" "$fair_c"; then
+        cp -f "$upstream_fair" "$fair_c"
+        echo "  -> Replaced kernel/sched/fair.c with clean v6.12.120 version"
+      else
+        python3 - "$fair_c" "$upstream_fair" << 'PY'
+import sys
+
+cur_path, up_path = sys.argv[1], sys.argv[2]
+with open(cur_path, "r", encoding="utf-8", errors="replace") as f:
+    cur_lines = f.readlines()
+with open(up_path, "r", encoding="utf-8", errors="replace") as f:
+    up_lines = f.readlines()
+
+def find_func_span(lines, marker):
+    hit = next((i for i, l in enumerate(lines) if marker in l), -1)
+    if hit == -1:
+        return None
+    start = hit
+    while start > 0:
+        s = lines[start]
+        if s and not s[0].isspace() and not s.startswith(("/*", " *", "//", "#")) and "(" in s:
+            break
+        start -= 1
+    end = hit
+    while end < len(lines):
+        if "static void set_next_buddy(" in lines[end]:
+            break
+        end += 1
+    return (start, end)
+
+cur_span = find_func_span(cur_lines, "dl_server_update_idle_time")
+up_span = find_func_span(up_lines, "dl_server_update_idle(")
+if cur_span and up_span:
+    new_lines = cur_lines[:cur_span[0]] + up_lines[up_span[0]:up_span[1]] + cur_lines[cur_span[1]:]
+    with open(cur_path, "w", encoding="utf-8") as f:
+        f.writelines(new_lines)
+    print("  -> Patched dl_server_update_idle block in kernel/sched/fair.c")
+PY
+      fi
+      rm -f "$upstream_fair"
+    fi
+  fi
+
+  # Fix 5: resolve_btfids Makefile for newer glibc
   local glibc_version
   glibc_version="$(ldd --version 2>/dev/null | head -n1 | awk '{print $NF}')"
 
