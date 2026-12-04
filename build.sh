@@ -425,7 +425,7 @@ apply_kernel_fixes() {
   fi
 
   python3 - << 'PY'
-import os, subprocess
+import os, subprocess, sys
 
 def git_blob(rev_path):
     return subprocess.check_output(["git", "cat-file", "blob", rev_path])
@@ -502,26 +502,64 @@ for path in PURE_120_FILES:
             restored += 1
 print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
 
-smb_all = subprocess.check_output(
-    ["git", "ls-tree", "-r", "--name-only", "v6.12.120", "--", "fs/smb/"],
-    text=True
-).splitlines()
-smb_restored = 0
-for path in smb_all:
-    path = path.strip()
-    if not path:
-        continue
-    rev = f"v6.12.120:{path}"
-    if git_exists(rev):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        data = git_blob(rev)
-        cur = open(path, "rb").read() if os.path.exists(path) else b""
-        if cur != data:
-            with open(path, "wb") as f:
-                f.write(data)
-            smb_restored += 1
-if smb_restored:
+# Only sync fs/smb/ to v6.12.120 if conflict markers exist in fs/smb/
+smb_has_conflict = False
+for root, _, files in os.walk("fs/smb"):
+    for fn in files:
+        fp = os.path.join(root, fn)
+        try:
+            with open(fp, "rb") as f:
+                if b"<<<<<<<" in f.read():
+                    smb_has_conflict = True
+                    break
+        except OSError:
+            pass
+    if smb_has_conflict:
+        break
+
+if smb_has_conflict:
+    smb_all = subprocess.check_output(
+        ["git", "ls-tree", "-r", "--name-only", "v6.12.120", "--", "fs/smb/"],
+        text=True
+    ).splitlines()
+    smb_restored = 0
+    for path in smb_all:
+        path = path.strip()
+        if not path:
+            continue
+        rev = f"v6.12.120:{path}"
+        if git_exists(rev):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            data = git_blob(rev)
+            cur = open(path, "rb").read() if os.path.exists(path) else b""
+            if cur != data:
+                with open(path, "wb") as f:
+                    f.write(data)
+                smb_restored += 1
     print(f"  -> Synced {smb_restored} fs/smb/ files to v6.12.120")
+
+# Ensure sk_net_refcnt_upgrade exists if referenced by fs/smb/client/connect.c
+smb_connect = "fs/smb/client/connect.c"
+sock_hdr = "include/net/sock.h"
+if os.path.exists(smb_connect) and os.path.exists(sock_hdr):
+    with open(smb_connect, "r", encoding="utf-8", errors="replace") as f:
+        conn_src = f.read()
+    with open(sock_hdr, "r", encoding="utf-8", errors="replace") as f:
+        sock_src = f.read()
+    if "sk_net_refcnt_upgrade(" in conn_src and "sk_net_refcnt_upgrade" not in sock_src:
+        helper = (
+            "static inline void sk_net_refcnt_upgrade(struct sock *sk)\n"
+            "{\n"
+            "\tif (!sk->sk_net_refcnt) {\n"
+            "\t\tget_net_track(sock_net(sk), &sk->ns_tracker, GFP_KERNEL);\n"
+            "\t\tsk->sk_net_refcnt = 1;\n"
+            "\t}\n"
+            "}\n\n"
+        )
+        conn_src = conn_src.replace("static int\nip_connect(", helper + "static int\nip_connect(", 1)
+        with open(smb_connect, "w", encoding="utf-8") as f:
+            f.write(conn_src)
+        print("  -> Added compat sk_net_refcnt_upgrade to fs/smb/client/connect.c")
 
 xmit_hdr = "include/linux/netdevice_xmit.h"
 if os.path.exists(xmit_hdr):
@@ -594,16 +632,17 @@ if os.path.exists(fair_c) and git_exists("v6.12.120:kernel/sched/fair.c"):
         buddy_cur = find_idx(cur_lines, "static void set_next_buddy(struct sched_entity *se);")
         buddy_120 = find_idx(lines_120, "static void set_next_buddy(struct sched_entity *se);")
 
-        d_cur = find_rev_idx(cur_lines, "dequeue_task_fair(struct rq *rq", buddy_cur) if buddy_cur != -1 else -1
-        d_120 = find_rev_idx(lines_120, "dequeue_task_fair(struct rq *rq", buddy_120) if buddy_120 != -1 else -1
+        # enqueue_task_fair sits directly above static void set_next_buddy(...)
+        e_cur = find_rev_idx(cur_lines, "enqueue_task_fair(struct rq *rq", buddy_cur) if buddy_cur != -1 else -1
+        e_120 = find_rev_idx(lines_120, "enqueue_task_fair(struct rq *rq", buddy_120) if buddy_120 != -1 else -1
 
-        if d_cur > 0 and ("static bool" in cur_lines[d_cur - 1] or "static void" in cur_lines[d_cur - 1]):
-            d_cur -= 1
-        if d_120 > 0 and ("static bool" in lines_120[d_120 - 1] or "static void" in lines_120[d_120 - 1]):
-            d_120 -= 1
+        while e_cur > 0 and cur_lines[e_cur - 1].strip() and not cur_lines[e_cur - 1].strip().endswith("}") and not cur_lines[e_cur - 1].strip().endswith("*/"):
+            e_cur -= 1
+        while e_120 > 0 and lines_120[e_120 - 1].strip() and not lines_120[e_120 - 1].strip().endswith("}") and not lines_120[e_120 - 1].strip().endswith("*/"):
+            e_120 -= 1
 
-        if d_cur != -1 and d_120 != -1 and buddy_cur > d_cur and buddy_120 > d_120:
-            raw_rep = list(lines_120[d_120:buddy_120])
+        if e_cur != -1 and e_120 != -1 and buddy_cur > e_cur and buddy_120 > e_120:
+            raw_rep = list(lines_120[e_120:buddy_120])
             has_h_nr_queued = False
             if os.path.exists(sched_h):
                 with open(sched_h, "r", encoding="utf-8", errors="replace") as sf:
@@ -613,22 +652,26 @@ if os.path.exists(fair_c) and git_exists("v6.12.120:kernel/sched/fair.c"):
                 cleaned = []
                 for l in raw_rep:
                     s = l.strip()
-                    if "h_nr_runnable--;" in s or "h_nr_runnable++;" in s:
+                    if "h_nr_runnable++;" in s or "h_nr_runnable--;" in s:
                         indent = l[:len(l) - len(l.lstrip())]
                         cleaned.append(f"{indent}(void)0;\n")
                         continue
-                    l = l.replace("->h_nr_queued", "->h_nr_running").replace(".h_nr_queued", ".h_nr_running")
-                    l = l.replace("->h_nr_runnable", "->h_nr_running").replace(".h_nr_runnable", ".h_nr_running")
-                    l = l.replace("rq_h_nr_queued", "rq_h_nr_running")
+                    l = l.replace("h_nr_queued", "h_nr_running").replace("h_nr_runnable", "h_nr_running")
                     cleaned.append(l)
                 raw_rep = cleaned
 
-            cur_lines = cur_lines[:d_cur] + raw_rep + cur_lines[buddy_cur:]
+            cur_lines = cur_lines[:e_cur] + raw_rep + cur_lines[buddy_cur:]
             with open(fair_c, "w", encoding="utf-8") as f:
                 f.writelines(cur_lines)
-            print(f"  -> Replaced dequeue_task_fair in kernel/sched/fair.c cleanly (lines {d_cur+1}..{buddy_cur})")
+            print(f"  -> Replaced enqueue_task_fair in kernel/sched/fair.c cleanly (lines {e_cur+1}..{buddy_cur})")
         else:
-            print(f"  -> [warn] fair.c anchors not found: d_cur={d_cur}, buddy_cur={buddy_cur}, d_120={d_120}, buddy_120={buddy_120}")
+            print(f"ERROR: fair.c anchors not found (e_cur={e_cur}, buddy_cur={buddy_cur}, e_120={e_120}, buddy_120={buddy_120})", file=sys.stderr)
+            sys.exit(1)
+
+        with open(fair_c, "r", encoding="utf-8", errors="replace") as f:
+            if "dl_server_update_idle_time" in f.read():
+                print("ERROR: dl_server_update_idle_time still present in kernel/sched/fair.c", file=sys.stderr)
+                sys.exit(1)
 PY
 
   local glibc_version
