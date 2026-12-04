@@ -29,8 +29,8 @@ readonly AK3_DIR="${WORKSPACE}/AnyKernel"
 readonly BOT_NAME="cressylic-bot"
 readonly BOT_EMAIL="cressylic-bot@users.noreply.github.com"
 
-readonly FULL_LOG="/tmp/full-build.log"
-readonly ERROR_TXT="${WORKSPACE}/out/build-errors.txt"
+FULL_LOG="/tmp/full-build.log"
+ERROR_TXT="${WORKSPACE}/out/build-errors.txt"
 
 # ---------------------------------------------------------------------------
 # Silent error log extractor on failure (no extra console output)
