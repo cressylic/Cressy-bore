@@ -459,12 +459,6 @@ PURE_120_FILES = [
     "fs/afs/rxrpc.c",
     "fs/btrfs/zoned.c",
     "fs/fs-writeback.c",
-    "fs/smb/client/smb2pdu.c",
-    "fs/smb/client/smb2pdu.h",
-    "fs/smb/common/smb2pdu.h",
-    "fs/smb/server/smb2pdu.c",
-    "fs/smb/server/smb2pdu.h",
-    "fs/smb/server/vfs_cache.c",
     "fs/userfaultfd.c",
     "include/linux/blk-mq.h",
     "include/linux/ppp_channel.h",
@@ -508,12 +502,12 @@ for path in PURE_120_FILES:
             restored += 1
 print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
 
-smb_changed = subprocess.check_output(
-    ["git", "diff", "--name-only", "v6.12.119", "v6.12.120", "--", "fs/smb/"],
+smb_all = subprocess.check_output(
+    ["git", "ls-tree", "-r", "--name-only", "v6.12.120", "--", "fs/smb/"],
     text=True
 ).splitlines()
 smb_restored = 0
-for path in smb_changed:
+for path in smb_all:
     path = path.strip()
     if not path:
         continue
@@ -527,7 +521,7 @@ for path in smb_changed:
                 f.write(data)
             smb_restored += 1
 if smb_restored:
-    print(f"  -> Synced {smb_restored} additional fs/smb/ files to v6.12.120")
+    print(f"  -> Synced {smb_restored} fs/smb/ files to v6.12.120")
 
 xmit_hdr = "include/linux/netdevice_xmit.h"
 if os.path.exists(xmit_hdr):
@@ -583,40 +577,58 @@ if os.path.exists(fair_c) and git_exists("v6.12.120:kernel/sched/fair.c"):
     if any("dl_server_update_idle_time" in l for l in cur_lines):
         lines_120 = git_blob("v6.12.120:kernel/sched/fair.c").decode("utf-8", "replace").splitlines(keepends=True)
 
-        def find_idx(lines, substr, start=0):
-            for i in range(start, len(lines)):
+        def find_idx(lines, substr, start=0, end=None):
+            if end is None:
+                end = len(lines)
+            for i in range(start, min(end, len(lines))):
                 if substr in lines[i]:
                     return i
             return -1
 
-        p_cur = find_idx(cur_lines, "pick_next_task_fair(struct rq *rq")
-        p_120 = find_idx(lines_120, "pick_next_task_fair(struct rq *rq")
-        if p_cur > 0 and "struct task_struct" in cur_lines[p_cur - 1]:
-            p_cur -= 1
-        if p_120 > 0 and "struct task_struct" in lines_120[p_120 - 1]:
-            p_120 -= 1
+        def find_rev_idx(lines, substr, before):
+            for i in range(before - 1, -1, -1):
+                if substr in lines[i]:
+                    return i
+            return -1
 
-        buddy_cur = find_idx(cur_lines, "static void set_next_buddy(struct sched_entity *se);", max(0, p_cur))
-        buddy_120 = find_idx(lines_120, "static void set_next_buddy(struct sched_entity *se);", max(0, p_120))
+        buddy_cur = find_idx(cur_lines, "static void set_next_buddy(struct sched_entity *se);")
+        buddy_120 = find_idx(lines_120, "static void set_next_buddy(struct sched_entity *se);")
 
-        if p_cur != -1 and p_120 != -1 and buddy_cur > p_cur and buddy_120 > p_120:
-            replacement = list(lines_120[p_120:buddy_120])
+        d_cur = find_rev_idx(cur_lines, "dequeue_task_fair(struct rq *rq", buddy_cur) if buddy_cur != -1 else -1
+        d_120 = find_rev_idx(lines_120, "dequeue_task_fair(struct rq *rq", buddy_120) if buddy_120 != -1 else -1
+
+        if d_cur > 0 and ("static bool" in cur_lines[d_cur - 1] or "static void" in cur_lines[d_cur - 1]):
+            d_cur -= 1
+        if d_120 > 0 and ("static bool" in lines_120[d_120 - 1] or "static void" in lines_120[d_120 - 1]):
+            d_120 -= 1
+
+        if d_cur != -1 and d_120 != -1 and buddy_cur > d_cur and buddy_120 > d_120:
+            raw_rep = list(lines_120[d_120:buddy_120])
             has_h_nr_queued = False
             if os.path.exists(sched_h):
                 with open(sched_h, "r", encoding="utf-8", errors="replace") as sf:
                     has_h_nr_queued = "h_nr_queued" in sf.read()
+
             if not has_h_nr_queued:
-                replacement = [
-                    l.replace("->h_nr_queued", "->h_nr_running")
-                     .replace(".h_nr_queued", ".h_nr_running")
-                     .replace("->h_nr_runnable", "->h_nr_running")
-                     .replace(".h_nr_runnable", ".h_nr_running")
-                    for l in replacement
-                ]
-            cur_lines = cur_lines[:p_cur] + replacement + cur_lines[buddy_cur:]
+                cleaned = []
+                for l in raw_rep:
+                    s = l.strip()
+                    if "h_nr_runnable--;" in s or "h_nr_runnable++;" in s:
+                        indent = l[:len(l) - len(l.lstrip())]
+                        cleaned.append(f"{indent}(void)0;\n")
+                        continue
+                    l = l.replace("->h_nr_queued", "->h_nr_running").replace(".h_nr_queued", ".h_nr_running")
+                    l = l.replace("->h_nr_runnable", "->h_nr_running").replace(".h_nr_runnable", ".h_nr_running")
+                    l = l.replace("rq_h_nr_queued", "rq_h_nr_running")
+                    cleaned.append(l)
+                raw_rep = cleaned
+
+            cur_lines = cur_lines[:d_cur] + raw_rep + cur_lines[buddy_cur:]
             with open(fair_c, "w", encoding="utf-8") as f:
                 f.writelines(cur_lines)
-            print("  -> Replaced pick_next_task_fair in kernel/sched/fair.c cleanly")
+            print(f"  -> Replaced dequeue_task_fair in kernel/sched/fair.c cleanly (lines {d_cur+1}..{buddy_cur})")
+        else:
+            print(f"  -> [warn] fair.c anchors not found: d_cur={d_cur}, buddy_cur={buddy_cur}, d_120={d_120}, buddy_120={buddy_120}")
 PY
 
   local glibc_version
