@@ -463,14 +463,14 @@ PURE_120_FILES = [
     "include/linux/backing-dev-defs.h",
     "include/linux/blk-mq.h",
     "include/linux/bpf_verifier.h",
+    "include/linux/io_uring.h",
+    "include/linux/io_uring_types.h",
     "include/linux/ppp_channel.h",
     "include/linux/userfaultfd_k.h",
     "include/net/gso.h",
-    "io_uring/io-wq.c",
-    "io_uring/io_uring.c",
-    "io_uring/kbuf.c",
-    "io_uring/napi.c",
-    "io_uring/rw.c",
+    "include/trace/events/block.h",
+    "include/trace/events/io_uring.h",
+    "include/uapi/linux/io_uring.h",
     "kernel/bpf/stackmap.c",
     "kernel/bpf/verifier.c",
     "mm/backing-dev.c",
@@ -505,10 +505,75 @@ for path in PURE_120_FILES:
                 f.write(data)
             restored += 1
 
+io_uring_all = subprocess.check_output(
+    ["git", "ls-tree", "-r", "--name-only", "v6.12.120", "--", "io_uring/"],
+    text=True
+).splitlines()
+for path in io_uring_all:
+    path = path.strip()
+    if not path:
+        continue
+    rev = f"v6.12.120:{path}"
+    if git_exists(rev):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        data = git_blob(rev)
+        cur = open(path, "rb").read() if os.path.exists(path) else b""
+        if cur != data:
+            with open(path, "wb") as f:
+                f.write(data)
+            restored += 1
+
 print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
 
-verifier_c = "kernel/bpf/verifier.c"
+stackmap_c = "kernel/bpf/stackmap.c"
 bpf_h = "include/linux/bpf.h"
+perf_h = "include/linux/perf_event.h"
+if os.path.exists(stackmap_c) and os.path.exists(bpf_h):
+    with open(stackmap_c, "r", encoding="utf-8", errors="replace") as f:
+        sm_src = f.read()
+    with open(bpf_h, "r", encoding="utf-8", errors="replace") as f:
+        bpf_src = f.read()
+    perf_src = open(perf_h, "r", encoding="utf-8", errors="replace").read() if os.path.exists(perf_h) else ""
+
+    orig_sm_src = sm_src
+    if "bpf_mmap_unlock_guard_get(" in sm_src and "bpf_mmap_unlock_guard_get" not in bpf_src:
+        if "bpf_mmap_unlock_get_irq_work" in bpf_src:
+            guard_compat = (
+                "static inline struct mmap_unlock_irq_work *bpf_mmap_unlock_guard_get(void)\n"
+                "{\n"
+                "\tstruct mmap_unlock_irq_work *work = NULL;\n\n"
+                "\tbpf_mmap_unlock_get_irq_work(&work);\n"
+                "\treturn work;\n"
+                "}\n\n"
+                "static inline void bpf_mmap_unlock_guard_put(struct mmap_unlock_irq_work *work)\n"
+                "{\n"
+                "\tif (work)\n"
+                "\t\tirq_work_queue(&work->irq_work);\n"
+                "}\n\n"
+            )
+        else:
+            guard_compat = (
+                "static inline struct mmap_unlock_irq_work *bpf_mmap_unlock_guard_get(void)\n"
+                "{\n"
+                "\treturn NULL;\n"
+                "}\n\n"
+                "static inline void bpf_mmap_unlock_guard_put(struct mmap_unlock_irq_work *work)\n"
+                "{\n"
+                "\t(void)work;\n"
+                "}\n\n"
+            )
+        if "static void do_up_read(" in sm_src:
+            sm_src = sm_src.replace("static void do_up_read(", guard_compat + "static void do_up_read(", 1)
+
+    if "u32 init_nr" in perf_src and "get_perf_callchain(regs, kernel," in sm_src:
+        sm_src = sm_src.replace("get_perf_callchain(regs, kernel,", "get_perf_callchain(regs, 0, kernel,")
+
+    if sm_src != orig_sm_src:
+        with open(stackmap_c, "w", encoding="utf-8") as f:
+            f.write(sm_src)
+        print("  -> Applied GKI BPF compat fixes to kernel/bpf/stackmap.c")
+
+verifier_c = "kernel/bpf/verifier.c"
 filter_h = "include/linux/filter.h"
 tnum_h = "include/linux/tnum.h"
 if os.path.exists(verifier_c) and os.path.exists(bpf_h):
