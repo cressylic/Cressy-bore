@@ -460,6 +460,7 @@ PURE_120_FILES = [
     "fs/btrfs/zoned.c",
     "fs/fs-writeback.c",
     "fs/userfaultfd.c",
+    "include/linux/backing-dev-defs.h",
     "include/linux/blk-mq.h",
     "include/linux/ppp_channel.h",
     "include/net/gso.h",
@@ -470,6 +471,7 @@ PURE_120_FILES = [
     "io_uring/rw.c",
     "kernel/bpf/stackmap.c",
     "kernel/bpf/verifier.c",
+    "mm/backing-dev.c",
     "net/bluetooth/hci_event.c",
     "net/bluetooth/hci_sync.c",
     "net/bluetooth/l2cap_core.c",
@@ -659,6 +661,12 @@ if os.path.exists(fair_c) and git_exists("v6.12.120:kernel/sched/fair.c"):
                     l = l.replace("h_nr_queued", "h_nr_running").replace("h_nr_runnable", "h_nr_running")
                     cleaned.append(l)
                 raw_rep = cleaned
+
+            if "requeue_delayed_entity(struct sched_entity *se, int flags)" in "".join(cur_lines[:e_cur]):
+                raw_rep = [
+                    l.replace("requeue_delayed_entity(se);", "requeue_delayed_entity(se, flags);")
+                    for l in raw_rep
+                ]
 
             cur_lines = cur_lines[:e_cur] + raw_rep + cur_lines[buddy_cur:]
             with open(fair_c, "w", encoding="utf-8") as f:
