@@ -584,6 +584,21 @@ if os.path.exists(bpf_h):
             f.write(bpf_src)
         print("  -> Added bpf_net_capable() compat helper to include/linux/bpf.h")
 
+syscall_c = "kernel/bpf/syscall.c"
+if os.path.exists(syscall_c):
+    with open(syscall_c, "r", encoding="utf-8", errors="replace") as f:
+        sc_src = f.read()
+    new_sc_src = re.sub(
+        r'\nstatic bool bpf_net_capable\(void\)\s*\{[^}]*\}\n',
+        '\n',
+        sc_src,
+        count=1,
+    )
+    if new_sc_src != sc_src:
+        with open(syscall_c, "w", encoding="utf-8") as f:
+            f.write(new_sc_src)
+        print("  -> Removed duplicate static bpf_net_capable() from kernel/bpf/syscall.c")
+
 stackmap_c = "kernel/bpf/stackmap.c"
 mmap_work_h = "kernel/bpf/mmap_unlock_work.h"
 perf_h = "include/linux/perf_event.h"
