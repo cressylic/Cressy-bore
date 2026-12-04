@@ -492,7 +492,14 @@ for path in io_uring_all:
 
 print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
 
+SKIP_120_DIFF_FILES = {
+    "drivers/usb/dwc3/gadget.c",
+    "net/ipv4/inet_connection_sock.c",
+}
+
 def apply_120_incremental_diff(path, base_text):
+    if path in SKIP_120_DIFF_FILES:
+        return
     if git_exists(f"v6.12.119:{path}") and git_exists(f"v6.12.120:{path}"):
         diff_bytes = subprocess.check_output(
             ["git", "diff", "v6.12.119", "v6.12.120", "--", path]
