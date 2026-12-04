@@ -420,33 +420,8 @@ apply_kernel_fixes() {
     git remote remove linux-stable 2>/dev/null || true
     git remote add linux-stable https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
     git fetch --no-tags --depth=1 linux-stable \
-      "refs/tags/v6.12.38:refs/tags/v6.12.38" \
       "refs/tags/v6.12.119:refs/tags/v6.12.119" \
       "refs/tags/v6.12.120:refs/tags/v6.12.120"
-  fi
-
-  if ! git rev-parse -q --verify "refs/tags/aosp-gki-base" >/dev/null 2>&1; then
-    local gki_rev=""
-    if [[ -f "${KERNEL_DIR}/.repo/manifests/default.xml" ]]; then
-      gki_rev=$(python3 -c '
-import xml.etree.ElementTree as ET, sys
-tree = ET.parse(sys.argv[1])
-for proj in tree.findall(".//project"):
-    if proj.get("path") == "common" or proj.get("name") == "kernel/common":
-        print(proj.get("revision", ""))
-        break
-' "${KERNEL_DIR}/.repo/manifests/default.xml" 2>/dev/null || true)
-    fi
-    local gki_branch="${ANDROID_VERSION}-${KERNEL_VERSION}-${OS_PATCH_LEVEL}"
-    local cand_ref
-    for cand_ref in "$gki_rev" "refs/heads/deprecated/${gki_branch}" "refs/heads/${gki_branch}"; do
-      [[ -n "$cand_ref" ]] || continue
-      if git fetch --no-tags --depth=1 https://android.googlesource.com/kernel/common \
-          "${cand_ref}:refs/tags/aosp-gki-base" 2>/dev/null; then
-        echo "  -> Fetched AOSP GKI base (${cand_ref})"
-        break
-      fi
-    done
   fi
 
   python3 - << 'PY'
@@ -462,6 +437,7 @@ def git_exists(rev_path):
     ).returncode == 0
 
 PURE_120_FILES = [
+    "drivers/usb/dwc3/gadget.c",
     "fs/afs/rxrpc.c",
     "fs/btrfs/zoned.c",
     "fs/fs-writeback.c",
@@ -476,6 +452,7 @@ PURE_120_FILES = [
     "kernel/bpf/stackmap.c",
     "kernel/bpf/verifier.c",
     "mm/backing-dev.c",
+    "net/ipv4/inet_connection_sock.c",
     "tools/include/nolibc/types.h",
 ]
 
@@ -511,14 +488,32 @@ for path in io_uring_all:
 
 print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
 
-SKIP_120_DIFF_FILES = {
-    "drivers/usb/dwc3/gadget.c",
-    "net/ipv4/inet_connection_sock.c",
-}
+dwc_gadget_c = "drivers/usb/dwc3/gadget.c"
+dwc_core_h = "drivers/usb/dwc3/core.h"
+if os.path.exists(dwc_gadget_c) and os.path.exists(dwc_core_h):
+    core_h_src = open(dwc_core_h, "r", encoding="utf-8", errors="replace").read()
+    gadget_src = open(dwc_gadget_c, "r", encoding="utf-8", errors="replace").read()
+    if "err_state" not in core_h_src and "err_state" in gadget_src:
+        gadget_src = re.sub(
+            r'\b(?:dep->)?dwc->err_state\s*==\s*DWC3_ERR_NONE\b',
+            'true',
+            gadget_src,
+        )
+        gadget_src = re.sub(
+            r'\b(?:dep->)?dwc->err_state\s*!=\s*DWC3_ERR_NONE\b',
+            'false',
+            gadget_src,
+        )
+        gadget_src = re.sub(
+            r'\b(?:dep->)?dwc->err_state\s*=\s*[^;]+;',
+            '(void)0;',
+            gadget_src,
+        )
+        with open(dwc_gadget_c, "w", encoding="utf-8") as f:
+            f.write(gadget_src)
+        print("  -> Neutralized unsupported dwc->err_state checks in drivers/usb/dwc3/gadget.c")
 
 def apply_120_incremental_diff(path, base_text):
-    if path in SKIP_120_DIFF_FILES:
-        return
     if git_exists(f"v6.12.119:{path}") and git_exists(f"v6.12.120:{path}"):
         diff_bytes = subprocess.check_output(
             ["git", "diff", "v6.12.119", "v6.12.120", "--", path]
@@ -560,30 +555,6 @@ def resolve_on_gki_base(path):
     apply_120_incremental_diff(path, ours_text)
     return True
 
-AOSP_GKI_RESTORE_FILES = [
-    "drivers/usb/dwc3/gadget.c",
-    "net/ipv4/inet_connection_sock.c",
-]
-
-restored_aosp = 0
-for path in AOSP_GKI_RESTORE_FILES:
-    if not os.path.exists(path):
-        continue
-    base_bytes = None
-    for ref in (f"aosp-gki-base:{path}", f"v6.12.38:{path}"):
-        if git_exists(ref):
-            base_bytes = git_blob(ref)
-            break
-    if base_bytes is not None:
-        base_text = base_bytes.decode("utf-8", "replace")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(base_text)
-        apply_120_incremental_diff(path, base_text)
-        restored_aosp += 1
-
-if restored_aosp:
-    print(f"  -> Restored {restored_aosp} pre-merged file(s) from AOSP GKI base")
-
 GKI_BASE_WITH_120_DIFF_FILES = [
     "block/blk-mq.c",
     "drivers/gpu/drm/panthor/panthor_gpu.c",
@@ -598,7 +569,6 @@ GKI_BASE_WITH_120_DIFF_FILES = [
     "drivers/net/wireless/realtek/rtl8xxxu/core.c",
     "drivers/nvme/host/tcp.c",
     "drivers/ptp/ptp_vclock.c",
-    "drivers/usb/dwc3/gadget.c",
     "drivers/usb/host/xhci.c",
     "drivers/usb/typec/ucsi/ucsi.c",
     "drivers/vdpa/vdpa_sim/vdpa_sim.c",
@@ -610,7 +580,6 @@ GKI_BASE_WITH_120_DIFF_FILES = [
     "net/bluetooth/hci_sync.c",
     "net/bluetooth/l2cap_core.c",
     "net/core/lwt_bpf.c",
-    "net/ipv4/inet_connection_sock.c",
     "net/mac80211/link.c",
     "net/netfilter/nf_conntrack_helper.c",
     "net/netfilter/nf_flow_table_core.c",
