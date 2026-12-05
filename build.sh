@@ -280,6 +280,11 @@ _repo_sync_with_retries() {
 }
 
 _clone_custom_common() {
+  if [[ -d common ]]; then
+    rm -rf common-aosp-gki
+    cp -al common common-aosp-gki
+  fi
+
   log "Overriding kernel/common with ${CUSTOM_REPO} (branch: ${CUSTOM_BRANCH})"
   rm -rf common
 
@@ -424,8 +429,10 @@ apply_kernel_fixes() {
       "refs/tags/v6.12.120:refs/tags/v6.12.120"
   fi
 
-  python3 - << 'PY'
-import os, re, subprocess, sys
+  AOSP_GKI_DIR="${KERNEL_DIR}/common-aosp-gki" python3 - << 'PY'
+import os, re, shutil, subprocess, sys
+
+aosp_gki_dir = os.environ.get("AOSP_GKI_DIR", "")
 
 def git_blob(rev_path):
     return subprocess.check_output(["git", "cat-file", "blob", rev_path])
@@ -437,7 +444,6 @@ def git_exists(rev_path):
     ).returncode == 0
 
 PURE_120_FILES = [
-    "drivers/usb/dwc3/gadget.c",
     "fs/afs/rxrpc.c",
     "fs/btrfs/zoned.c",
     "fs/fs-writeback.c",
@@ -452,7 +458,6 @@ PURE_120_FILES = [
     "kernel/bpf/stackmap.c",
     "kernel/bpf/verifier.c",
     "mm/backing-dev.c",
-    "net/ipv4/inet_connection_sock.c",
     "tools/include/nolibc/types.h",
 ]
 
@@ -488,32 +493,25 @@ for path in io_uring_all:
 
 print(f"  -> Restored {restored} pure-upstream v6.12.120 files cleanly")
 
-dwc_gadget_c = "drivers/usb/dwc3/gadget.c"
-dwc_core_h = "drivers/usb/dwc3/core.h"
-if os.path.exists(dwc_gadget_c) and os.path.exists(dwc_core_h):
-    core_h_src = open(dwc_core_h, "r", encoding="utf-8", errors="replace").read()
-    gadget_src = open(dwc_gadget_c, "r", encoding="utf-8", errors="replace").read()
-    if "err_state" not in core_h_src and "err_state" in gadget_src:
-        gadget_src = re.sub(
-            r'\b(?:dep->)?dwc->err_state\s*==\s*DWC3_ERR_NONE\b',
-            'true',
-            gadget_src,
-        )
-        gadget_src = re.sub(
-            r'\b(?:dep->)?dwc->err_state\s*!=\s*DWC3_ERR_NONE\b',
-            'false',
-            gadget_src,
-        )
-        gadget_src = re.sub(
-            r'\b(?:dep->)?dwc->err_state\s*=\s*[^;]+;',
-            '(void)0;',
-            gadget_src,
-        )
-        with open(dwc_gadget_c, "w", encoding="utf-8") as f:
-            f.write(gadget_src)
-        print("  -> Neutralized unsupported dwc->err_state checks in drivers/usb/dwc3/gadget.c")
+AOSP_GKI_RESTORE_FILES = [
+    "drivers/usb/dwc3/gadget.c",
+    "drivers/usb/host/xhci.c",
+    "net/ipv4/inet_connection_sock.c",
+]
+
+restored_aosp = 0
+for path in AOSP_GKI_RESTORE_FILES:
+    aosp_src = os.path.join(aosp_gki_dir, path) if aosp_gki_dir else ""
+    if aosp_src and os.path.exists(aosp_src):
+        shutil.copyfile(aosp_src, path)
+        restored_aosp += 1
+
+if restored_aosp:
+    print(f"  -> Restored {restored_aosp} pre-merged file(s) from AOSP GKI snapshot")
 
 def apply_120_incremental_diff(path, base_text):
+    if path in AOSP_GKI_RESTORE_FILES:
+        return
     if git_exists(f"v6.12.119:{path}") and git_exists(f"v6.12.120:{path}"):
         diff_bytes = subprocess.check_output(
             ["git", "diff", "v6.12.119", "v6.12.120", "--", path]
@@ -538,18 +536,23 @@ def resolve_on_gki_base(path):
         lines = f.readlines()
     if not any(l.startswith("<<<<<<<") for l in lines):
         return False
-    out_lines = []
-    state = "normal"
-    for l in lines:
-        if l.startswith("<<<<<<<"):
-            state = "ours"
-        elif l.startswith("=======") and state == "ours":
-            state = "theirs"
-        elif l.startswith(">>>>>>>") and state in ("ours", "theirs"):
-            state = "normal"
-        elif state in ("normal", "ours"):
-            out_lines.append(l)
-    ours_text = "".join(out_lines)
+    aosp_src = os.path.join(aosp_gki_dir, path) if aosp_gki_dir else ""
+    if aosp_src and os.path.exists(aosp_src):
+        with open(aosp_src, "r", encoding="utf-8", errors="replace") as f:
+            ours_text = f.read()
+    else:
+        out_lines = []
+        state = "normal"
+        for l in lines:
+            if l.startswith("<<<<<<<"):
+                state = "ours"
+            elif l.startswith("=======") and state == "ours":
+                state = "theirs"
+            elif l.startswith(">>>>>>>") and state in ("ours", "theirs"):
+                state = "normal"
+            elif state in ("normal", "ours"):
+                out_lines.append(l)
+        ours_text = "".join(out_lines)
     with open(path, "w", encoding="utf-8") as f:
         f.write(ours_text)
     apply_120_incremental_diff(path, ours_text)
@@ -569,6 +572,7 @@ GKI_BASE_WITH_120_DIFF_FILES = [
     "drivers/net/wireless/realtek/rtl8xxxu/core.c",
     "drivers/nvme/host/tcp.c",
     "drivers/ptp/ptp_vclock.c",
+    "drivers/usb/dwc3/gadget.c",
     "drivers/usb/host/xhci.c",
     "drivers/usb/typec/ucsi/ucsi.c",
     "drivers/vdpa/vdpa_sim/vdpa_sim.c",
@@ -580,6 +584,7 @@ GKI_BASE_WITH_120_DIFF_FILES = [
     "net/bluetooth/hci_sync.c",
     "net/bluetooth/l2cap_core.c",
     "net/core/lwt_bpf.c",
+    "net/ipv4/inet_connection_sock.c",
     "net/mac80211/link.c",
     "net/netfilter/nf_conntrack_helper.c",
     "net/netfilter/nf_flow_table_core.c",
@@ -1146,6 +1151,8 @@ for root, dirs, files in os.walk("."):
 if remaining_resolved:
     print(f"  -> Resolved {remaining_resolved} remaining conflicted file(s) on GKI 6.12.38 base")
 PY
+
+  rm -rf "${KERNEL_DIR}/common-aosp-gki"
 
   local glibc_version
   glibc_version="$(ldd --version 2>/dev/null | head -n1 | awk '{print $NF}')"
